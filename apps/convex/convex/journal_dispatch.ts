@@ -7,6 +7,7 @@ import { journalExecutionRequest } from "./lib/execution.js";
 import { mintJournalRunToken } from "./lib/journal_token.js";
 
 const JOURNAL_START_TIMEOUT_MS = 15_000;
+const JOURNAL_START_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 const JOURNAL_CANCEL_TIMEOUT_MS = 5_000;
 const JOURNAL_CANCEL_MAX_ATTEMPTS = 2;
 const MAX_RESPONSE_BODY_BYTES = 4_096;
@@ -66,6 +67,7 @@ export const startRun = internalAction({
   args: {
     ownerId: v.string(),
     runStableId: v.string(),
+    attempt: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ dispatched: boolean }> => {
     let failureMessage: string | undefined;
@@ -86,12 +88,32 @@ export const startRun = internalAction({
         ownerId: args.ownerId,
       });
 
-      const response = await journalExecutionRequest(
-        args.ownerId,
-        "/v1/journal/runs",
-        { ...payload, runToken },
-        { timeoutMs: JOURNAL_START_TIMEOUT_MS },
-      );
+      let response: Response;
+      try {
+        response = await journalExecutionRequest(
+          args.ownerId,
+          "/v1/journal/runs",
+          { ...payload, runToken },
+          { timeoutMs: JOURNAL_START_TIMEOUT_MS },
+        );
+      } catch (error) {
+        // A sleeping worker can refuse TCP connections until its listener starts.
+        // Retry only before delivery. Each scheduled attempt rechecks the pending run.
+        if (!(error instanceof Error) || !/connection refused|ECONNREFUSED/i.test(error.message)) {
+          throw error;
+        }
+        const attempt = args.attempt ?? 0;
+        const delay = JOURNAL_START_RETRY_DELAYS_MS[attempt];
+        if (delay === undefined) {
+          throw new Error("The journal assistant is unavailable. Please try again.");
+        }
+        await ctx.scheduler.runAfter(delay, internal.journal_dispatch.startRun, {
+          ownerId: args.ownerId,
+          runStableId: args.runStableId,
+          attempt: attempt + 1,
+        });
+        return { dispatched: false };
+      }
 
       if (response.status !== 202) {
         failureMessage = await readBoundedError(response);
