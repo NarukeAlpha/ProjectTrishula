@@ -6,20 +6,30 @@ if (!clientId) {
   throw new Error("WORKOS_CLIENT_ID is required.");
 }
 
+const apiHostname = process.env.WORKOS_API_HOSTNAME?.trim().toLowerCase();
+const hosts = ["api.workos.com"];
+if (apiHostname && apiHostname !== hosts[0]) {
+  const hostnamePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+  if (apiHostname.length > 253 || !hostnamePattern.test(apiHostname)) {
+    throw new Error("WORKOS_API_HOSTNAME must be a hostname without a scheme, port, or path.");
+  }
+  hosts.push(apiHostname);
+}
+
 export default {
-  providers: [
+  providers: hosts.flatMap((host): AuthConfig["providers"] => [
     {
       type: "customJwt",
-      issuer: "https://api.workos.com/",
+      issuer: `https://${host}/`,
       algorithm: "RS256",
-      jwks: `https://api.workos.com/sso/jwks/${clientId}`,
+      jwks: `https://${host}/sso/jwks/${clientId}`,
       applicationID: clientId,
     },
     {
       type: "customJwt",
-      issuer: `https://api.workos.com/user_management/${clientId}`,
+      issuer: `https://${host}/user_management/${clientId}`,
       algorithm: "RS256",
-      jwks: `https://api.workos.com/sso/jwks/${clientId}`,
+      jwks: `https://${host}/sso/jwks/${clientId}`,
     },
-  ],
+  ]),
 } satisfies AuthConfig;

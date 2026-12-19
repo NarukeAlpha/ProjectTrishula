@@ -174,8 +174,12 @@ summary:focus-visible {
   color: var(--danger);
 }
 
+.auth-actions {
+  display: grid;
+  gap: 10px;
+}
+
 .fatal button,
-.auth-card button,
 .primary-action,
 .secondary-action {
   min-height: 42px;
@@ -185,7 +189,6 @@ summary:focus-visible {
 }
 
 .fatal button,
-.auth-card button,
 .primary-action {
   color: var(--accent-ink);
   background: var(--accent);
@@ -193,7 +196,6 @@ summary:focus-visible {
 }
 
 .fatal button:hover,
-.auth-card button:hover,
 .primary-action:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
@@ -453,6 +455,19 @@ summary:focus-visible {
   border: 1px solid currentColor;
   border-radius: 5px;
   font-size: 12px;
+}
+
+.session-banner {
+  position: sticky;
+  top: calc(56px + var(--safe-top));
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+
+@media (min-width: 900px) {
+  .session-banner {
+    top: 0;
+  }
 }
 
 /* Mobile Bottom Nav */

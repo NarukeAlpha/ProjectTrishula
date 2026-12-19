@@ -1,4 +1,5 @@
-import { useMutation, useQuery } from "convex/react";
+import { useMutation } from "convex/react";
+import { useSessionQuery } from "../../convex/sessionQueries";
 import { useState, type ComponentProps } from "react";
 import { publicApi } from "../../convex/functions";
 import type {
@@ -1419,8 +1420,8 @@ export function DiscordControlPage({
 }: {
   applicationId?: string;
 }) {
-  const model = useQuery(publicApi.discord.getControlPlane, {});
-  const marketResearch = useQuery(
+  const model = useSessionQuery(publicApi.discord.getControlPlane, {});
+  const marketResearch = useSessionQuery(
     publicApi.marketResearch.getControlStatuses,
     {},
   );

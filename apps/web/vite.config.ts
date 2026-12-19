@@ -11,7 +11,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           auth: ["@workos-inc/authkit-react"],
-          convex: ["convex/react", "@convex-dev/workos"],
+          convex: ["convex/react"],
           markdown: ["dompurify", "marked"],
         },
       },

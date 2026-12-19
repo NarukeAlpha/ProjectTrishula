@@ -1,4 +1,4 @@
-import { useQuery } from "convex/react";
+import { useSessionQuery } from "../../convex/sessionQueries";
 import { useEffect, useMemo, useState } from "react";
 import { publicApi } from "../../convex/functions";
 import type { ActiveRunReadModel, ResultBatch } from "../../convex/types";
@@ -16,7 +16,7 @@ export function useActiveRun(
 ): ActiveRunReadModel | null | undefined {
   // This small query tracks active-run identity and terminal handoff without
   // subscribing to an unbounded result history.
-  const metadata = useQuery(
+  const metadata = useSessionQuery(
     publicApi.runs.getActive,
     threadId
       ? { threadId, afterSequence: Number.MAX_SAFE_INTEGER, limit: 1 }
@@ -28,7 +28,7 @@ export function useActiveRun(
     batches: [],
   });
   const runId = metadata?.run.runId ?? null;
-  const page = useQuery(
+  const page = useSessionQuery(
     publicApi.runs.getActive,
     threadId && runId
       ? {

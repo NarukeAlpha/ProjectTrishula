@@ -1,6 +1,12 @@
-import { useAuth } from "@workos-inc/authkit-react";
-import { useConvexAuth } from "convex/react";
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { useConvexAuth, useConvexConnectionState } from "convex/react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Navigate,
   Route,
@@ -9,7 +15,8 @@ import {
   useNavigate,
 } from "react-router-dom";
 import type { ProductionRuntimeConfig } from "../config/runtime";
-import { useConnectionState } from "../convex/client";
+import { useSession } from "../convex/client";
+import { QueriesPaused } from "../convex/sessionQueries";
 import {
   BottomNavigation,
   PrimaryRail,
@@ -20,7 +27,8 @@ import {
 } from "../features/navigation/routes";
 import { AskPage } from "../features/threads/AskPage";
 import { ThreadSidebar } from "../features/threads/ThreadSidebar";
-import { AuthStage } from "./AuthStage";
+import { AuthStage, SessionBanner } from "./AuthStage";
+import { signInState } from "./authRouting";
 import { RecoveryBanner } from "./RecoveryBanner";
 
 const JournalPage = lazy(() =>
@@ -61,10 +69,16 @@ function KeyboardShortcuts() {
 }
 
 function WorkOSLoginRoute() {
-  const { signIn } = useAuth();
+  const { signIn, isLoading } = useSession();
+  const location = useLocation();
+  const started = useRef(false);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
-    void signIn();
-  }, [signIn]);
+    if (isLoading || started.current) return;
+    started.current = true;
+    void signIn(signInState(location)).catch(() => setFailed(true));
+  }, [isLoading, location, signIn]);
+  if (failed) return <AuthStage signInFailed />;
   return (
     <main className="auth-stage">
       <section className="auth-card" role="status">
@@ -83,6 +97,7 @@ export function AppShell({
   userTitle,
   onSignOut,
   reconnecting = false,
+  sessionBanner,
   renderThreadSidebar,
   renderRecoveryBanner,
   journalElement,
@@ -95,6 +110,7 @@ export function AppShell({
   userTitle?: string;
   onSignOut: () => void;
   reconnecting?: boolean;
+  sessionBanner?: ReactNode;
   renderThreadSidebar: (props: {
     mobileOpen: boolean;
     onClose: () => void;
@@ -162,12 +178,13 @@ export function AppShell({
             </button>
           </div>
         </header>
-        {reconnecting && (
-          <div className="connection-banner" role="status">
-            Connection interrupted. Trishula is showing the last confirmed state
-            while it reconnects…
-          </div>
-        )}
+        {sessionBanner ??
+          (reconnecting && (
+            <div className="connection-banner" role="status">
+              Connection interrupted. Trishula is showing the last confirmed
+              state while it reconnects…
+            </div>
+          ))}
         {isChatRoute && renderRecoveryBanner?.(location.key)}
         <Routes>
           <Route path="/" element={<Navigate to="/journal" replace />} />
@@ -184,10 +201,15 @@ export function AppShell({
 }
 
 function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
-  const { user, signOut } = useAuth();
-  const connection = useConnectionState();
+  const { user, signOut, isLoading, sessionExpired } = useSession();
+  const convexAuth = useConvexAuth();
+  const connection = useConvexConnectionState();
+  const paused = sessionExpired || !convexAuth.isAuthenticated;
   const reconnecting =
-    connection.hasEverConnected && !connection.isWebSocketConnected;
+    isLoading ||
+    convexAuth.isLoading ||
+    convexAuth.isRefreshing ||
+    (connection.hasEverConnected && !connection.isWebSocketConnected);
   const subtitle =
     config.environment !== "production"
       ? config.environment
@@ -202,7 +224,22 @@ function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
       subtitle={subtitle}
       userLabel={userLabel}
       userTitle={user?.email}
-      onSignOut={() => signOut({ returnTo: window.location.origin })}
+      onSignOut={() => {
+        if (sessionExpired) {
+          window.location.replace(window.location.origin);
+          return;
+        }
+        try {
+          signOut({ returnTo: window.location.origin });
+        } catch {
+          window.location.replace(window.location.origin);
+        }
+      }}
+      sessionBanner={
+        sessionExpired || (paused && !isLoading && !convexAuth.isLoading) ? (
+          <SessionBanner />
+        ) : undefined
+      }
       reconnecting={reconnecting}
       renderThreadSidebar={({ mobileOpen, onClose }) => (
         <ThreadSidebar mobileOpen={mobileOpen} onClose={onClose} />
@@ -249,12 +286,21 @@ function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
 }
 
 function ProtectedApp({ config }: { config: ProductionRuntimeConfig }) {
-  const { user, isLoading } = useAuth();
+  const { sessionExpired } = useSession();
   const convexAuth = useConvexAuth();
-  if (window.location.pathname === "/login") return <WorkOSLoginRoute />;
-  if (isLoading || !user || convexAuth.isLoading || !convexAuth.isAuthenticated)
-    return <AuthStage />;
-  return <AuthenticatedApp key={user.id} config={config} />;
+  const { pathname } = useLocation();
+  // ConvexSessionProvider keys this tree by WorkOS user ID. Only a new
+  // account or an actual sign-out resets the workspace.
+  const [verified, setVerified] = useState(false);
+  if (!verified && !sessionExpired && convexAuth.isAuthenticated)
+    setVerified(true);
+  if (pathname === "/login" && !sessionExpired) return <WorkOSLoginRoute />;
+  if (!verified) return <AuthStage />;
+  return (
+    <QueriesPaused value={sessionExpired || !convexAuth.isAuthenticated}>
+      <AuthenticatedApp config={config} />
+    </QueriesPaused>
+  );
 }
 
 export function App({ config }: { config: ProductionRuntimeConfig }) {

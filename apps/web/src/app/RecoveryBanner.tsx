@@ -1,4 +1,4 @@
-import { useQuery } from "convex/react";
+import { useSessionQuery } from "../convex/sessionQueries";
 import { useEffect, useMemo, useState } from "react";
 import {
   forgetCommand,
@@ -54,7 +54,7 @@ export function RecoveryNotice({
 
 export function RecoveryBanner() {
   const pending = useMemo(() => listPendingCommands().at(-1) ?? null, []);
-  const command = useQuery(
+  const command = useSessionQuery(
     publicApi.commands.get,
     pending ? { commandId: pending.commandId } : "skip",
   );

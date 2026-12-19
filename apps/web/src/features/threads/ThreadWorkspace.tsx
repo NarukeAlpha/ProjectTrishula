@@ -1,4 +1,7 @@
-import { usePaginatedQuery, useQuery } from "convex/react";
+import {
+  useSessionPaginatedQuery,
+  useSessionQuery,
+} from "../../convex/sessionQueries";
 import { useState } from "react";
 import { Navigate, useParams } from "react-router-dom";
 import { CommandUncertainError, useCommands } from "../../commands/useCommands";
@@ -10,12 +13,12 @@ import { useActiveRun } from "../messages/useActiveRun";
 export function ThreadWorkspace() {
   const rawThreadId = useParams().threadId;
   const threadId = rawThreadId ? decodeURIComponent(rawThreadId) : "";
-  const thread = useQuery(
+  const thread = useSessionQuery(
     publicApi.threads.get,
     threadId ? { threadId } : "skip",
   );
   const activeRun = useActiveRun(threadId);
-  const { results, status, loadMore } = usePaginatedQuery(
+  const { results, status, loadMore } = useSessionPaginatedQuery(
     publicApi.messages.listPage,
     { threadId },
     { initialNumItems: 40 },
