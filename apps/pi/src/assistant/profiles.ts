@@ -30,7 +30,7 @@ export const LOCKED_DISCORD_MODEL_PROFILES = {
 interface ProviderModelTransport {
   id: string;
   contextWindow: number;
-  thinkingLevelMap?: Record<string, string | null>;
+  thinkingLevelMap?: Record<string, string | null | undefined>;
 }
 
 export function validateLockedDiscordProviderTransport(

@@ -84,7 +84,7 @@ Before the first checkpoint, restart continuity comes from canonical Convex hist
 
 ## Codex authentication
 
-Pi uses the `openai-codex` provider. The existing web-chat `/runs` path uses `PI_MODEL`, which defaults to `gpt-5.6-terra`. Discord uses the locked tuples above. Authentication is read and written only at `PI_AUTH_PATH`.
+Pi uses the `openai-codex` provider. The web-chat `/runs` path uses `PI_MODEL` (default `gpt-6.3-astra`, `high` thinking, `default` service tier) and Journal Chat uses `JOURNAL_MODEL` (default `gpt-6.3-astra`, `high` reasoning, `default` service tier). Discord uses the locked tuples above. Authentication is read and written only at `PI_AUTH_PATH`.
 
 Mount the Railway volume at `/data` and run:
 
@@ -148,7 +148,11 @@ The `TRISHULA_SOL_*` names and `sol-research-v1` profile ID remain compatibility
 | `SHUTDOWN_TIMEOUT_MS` | `25000` |
 | `PI_AUTH_PATH` | `/data/auth.json` |
 | `PI_AUTH_BOOTSTRAP` | `false`; read by the container start wrapper |
-| `PI_MODEL` | `gpt-5.6-terra` |
+| `PI_MODEL` | `gpt-6.3-astra` |
+| `PI_SERVICE_TIER` | `default` |
+| `JOURNAL_MODEL` | `gpt-6.3-astra` |
+| `JOURNAL_REASONING_EFFORT` | `high` |
+| `JOURNAL_SERVICE_TIER` | `default` |
 | `BROKER_MODE` | `mock` |
 | `MULTI_ACTOR_ENABLED` | `false`. Set to `true` only for a shared Pi service behind authenticated Convex routing. |
 | `PI_CREDENTIAL_KEY_VERSION` | `1` |

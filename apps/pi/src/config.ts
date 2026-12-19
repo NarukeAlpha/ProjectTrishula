@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { discordCompactionThreshold } from "./discord/compaction.js";
 import { DISCORD_NATIVE_COMPACTION_LIVE_PROBE_ATTESTATION } from "./discord/native-compaction.js";
-import { ASTRA_CODEX_MODEL_ID } from "./pi/codex-catalog.js";
+import { ASTRA_6_3_CODEX_MODEL_ID, ASTRA_CODEX_MODEL_ID } from "./pi/codex-catalog.js";
+import { codexServiceTiers, type CodexServiceTier } from "./pi/codex-transport.js";
 import { chartImgPlans, type ChartImgPlan } from "./journal/charts/types.js";
 import { journalReasoningEfforts, type JournalReasoningEffort } from "./journal/model.js";
 
@@ -43,7 +44,8 @@ const environmentSchema = z.object({
   PI_AUTH_PATH: z.string().trim().min(1).default("/data/auth.json"),
   PI_CREDENTIAL_ENCRYPTION_KEY: z.string().trim().min(32).optional(),
   PI_CREDENTIAL_KEY_VERSION: positiveInteger.max(1_000_000).default(1),
-  PI_MODEL: z.string().trim().min(1).default("gpt-5.6-terra").transform(migrateSolModel),
+  PI_MODEL: z.string().trim().min(1).default(ASTRA_6_3_CODEX_MODEL_ID).transform(migrateSolModel),
+  PI_SERVICE_TIER: z.enum(codexServiceTiers).default("default"),
   TRISHULA_LUNA_MODEL: z.literal("gpt-5.6-luna").default("gpt-5.6-luna"),
   TRISHULA_LUNA_REASONING_EFFORT: z.literal("xhigh").default("xhigh"),
   TRISHULA_LUNA_SERVICE_TIER: z.literal("priority").default("priority"),
@@ -100,8 +102,9 @@ const environmentSchema = z.object({
   CONVEX_CLOUD_ORIGIN: optionalBlankToUndefined,
   CHART_IMG_API_KEY: optionalBlankToUndefined,
   CHART_IMG_PLAN: z.enum(chartImgPlans).default("pro"),
-  JOURNAL_MODEL: z.string().trim().min(1).default(ASTRA_CODEX_MODEL_ID).transform(migrateSolModel),
+  JOURNAL_MODEL: z.string().trim().min(1).default(ASTRA_6_3_CODEX_MODEL_ID).transform(migrateSolModel),
   JOURNAL_REASONING_EFFORT: z.enum(journalReasoningEfforts).default("high"),
+  JOURNAL_SERVICE_TIER: z.enum(codexServiceTiers).default("default"),
 });
 
 export interface AppConfig {
@@ -123,6 +126,7 @@ export interface AppConfig {
   piCredentialEncryptionKey: string | undefined;
   piCredentialKeyVersion: number;
   piModel: string;
+  piServiceTier: CodexServiceTier;
   trishulaLunaModel: "gpt-5.6-luna";
   trishulaLunaReasoningEffort: "xhigh";
   trishulaLunaServiceTier: "priority";
@@ -169,6 +173,7 @@ export interface AppConfig {
   chartImgPlan: ChartImgPlan;
   journalModel: string;
   journalReasoningEffort: JournalReasoningEffort;
+  journalServiceTier: CodexServiceTier;
 }
 
 export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -295,6 +300,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppCon
     piCredentialEncryptionKey: value.PI_CREDENTIAL_ENCRYPTION_KEY,
     piCredentialKeyVersion: value.PI_CREDENTIAL_KEY_VERSION,
     piModel: value.PI_MODEL,
+    piServiceTier: value.PI_SERVICE_TIER,
     trishulaLunaModel: value.TRISHULA_LUNA_MODEL,
     trishulaLunaReasoningEffort: value.TRISHULA_LUNA_REASONING_EFFORT,
     trishulaLunaServiceTier: value.TRISHULA_LUNA_SERVICE_TIER,
@@ -341,6 +347,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppCon
     chartImgPlan: value.CHART_IMG_PLAN,
     journalModel: value.JOURNAL_MODEL,
     journalReasoningEffort: value.JOURNAL_REASONING_EFFORT,
+    journalServiceTier: value.JOURNAL_SERVICE_TIER,
   };
   if (value.ROBINHOOD_OAUTH_CLIENT_ID !== undefined) config.robinhoodOAuthClientId = value.ROBINHOOD_OAUTH_CLIENT_ID;
   return config;

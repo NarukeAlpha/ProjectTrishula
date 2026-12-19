@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { normalizeContext, type AssistantMessage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { CodexRuntime } from "../src/pi/codex-runtime.js";
 import {
@@ -223,8 +223,9 @@ describe("agent-led morning newspaper composer", () => {
     const test = harness();
     await test.composer.initialize();
     await test.composer.compose(test.initial, preferences, undefined, test.research);
-    test.session.agent.streamFunction(test.model, { messages: [] });
-    expect(test.standardStream).toHaveBeenCalledWith(test.model, { messages: [] }, expect.objectContaining({ serviceTier: "priority" }));
+    const emptyContext = normalizeContext({ messages: [] });
+    test.session.agent.streamFunction(test.model, emptyContext);
+    expect(test.standardStream).toHaveBeenCalledWith(test.model, emptyContext, expect.objectContaining({ serviceTier: "priority" }));
   });
 
   it("loads historical thesis notes into the prompt and allows comparison without requiring staged updates", async () => {

@@ -34,6 +34,7 @@ import type {
   TradingBroker,
 } from "../broker/types.js";
 import { createCodexRuntime, type CodexRuntime } from "./codex-runtime.js";
+import { withAstraServiceTier } from "./codex-transport.js";
 import { normalizeExecutionError } from "../runtime/provider-errors.js";
 
 interface SafeError {
@@ -462,6 +463,11 @@ class PiExecutionExecutor implements ExecutionExecutor {
       session.dispose();
       throw new Error("Pi exposed a different tool set than the approved broker tools.");
     }
+    const standardStream = session.agent.streamFunction;
+    session.agent.streamFunction = (activeModel, context, options) => {
+      const streamOptions = { ...options, serviceTier: this.config.piServiceTier };
+      return standardStream(activeModel, context, withAstraServiceTier(activeModel, streamOptions));
+    };
     placeholder.session = session;
     return placeholder;
   }

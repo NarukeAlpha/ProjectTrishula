@@ -1,11 +1,25 @@
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 export const ASTRA_CODEX_MODEL_ID = "gpt-6-astra";
+export const ASTRA_6_3_CODEX_MODEL_ID = "gpt-6.3-astra";
 
-/** Extend the pinned catalog without replacing its Codex OAuth provider or transport. */
+const ASTRA_CODEX_MODEL_IDS = new Set([
+  ASTRA_CODEX_MODEL_ID,
+  "gpt-6.2-astra",
+  ASTRA_6_3_CODEX_MODEL_ID,
+]);
+
+export function isAstraCodexModel(modelId: string): boolean {
+  return ASTRA_CODEX_MODEL_IDS.has(modelId);
+}
+
+/** Ensure the Codex Astra research model exists without replacing built-in Pi 1.10.0 definitions. */
 export function registerCodexResearchModel(runtime: ModelRuntime): void {
+  if (runtime.getModel("openai-codex", ASTRA_CODEX_MODEL_ID) !== undefined) {
+    return;
+  }
   runtime.registerProvider("openai-codex", {
-    models: [...runtime.getModels("openai-codex").filter((model) => model.id !== ASTRA_CODEX_MODEL_ID), {
+    models: [...runtime.getModels("openai-codex"), {
       id: ASTRA_CODEX_MODEL_ID,
       name: "GPT-6 Astra",
       api: "openai-codex-responses",
