@@ -14,7 +14,11 @@ Review the plan before applying it. The checked-in IaC preserves existing Railwa
 
 Install and authenticate the Railway CLI first. The pinned `railway` npm dependency is the typed IaC SDK, not the CLI executable.
 
-The script leaves `DISCORD_BOT_TOKEN` unset. Add that value in the Railway Discord service. It also changes Pi to `BROKER_MODE=mock` and keeps live trading disabled.
+The script leaves `DISCORD_BOT_TOKEN` unset. Add that value in the Railway Discord service. It preserves Pi's broker mode and keeps live trading disabled.
+
+For Robinhood reads, set `BROKER_MODE=robinhood` on Pi and use `http://127.0.0.1:8787/callback` for `ROBINHOOD_OAUTH_REDIRECT_URI`. Preserve the existing `PI_CREDENTIAL_ENCRYPTION_KEY` and key version. The user signs in with Robinhood and pastes the full redirect URL into the signed-in app.
+
+Keep `BOUND_ACTOR_ID` for the single-owner deployment. When sharing Pi across multiple allowed WorkOS users, set `MULTI_ACTOR_ENABLED=true` on Pi and pass the private `EXECUTION_BASE_URL` from the backend to `convex-functions`. The deployer syncs this variable to Convex when set. To restore per-owner DNS routing, remove the override from both the deployer and the Convex function environment.
 
 The `convex-functions` service derives a short-lived admin key from Railway's existing Convex instance secret during each deploy. It syncs the allowlisted WorkOS/service variables, the execution DNS suffix, and the newspaper owner binding. It then pushes the function package, clears the key from its process environment, and exposes `/health`. `MARKET_RESEARCH_OWNER_ID` references `pi.BOUND_ACTOR_ID`; `EXECUTION_PRIVATE_DOMAIN_SUFFIX` references the corresponding Convex backend variable.
 

@@ -21,6 +21,7 @@ Trading functions:
 
 - `trading:getDashboard`
 - `trading:startRobinhoodConnection`
+- `trading:completeRobinhoodConnection`
 - `trading:disconnectRobinhood`
 - `trading:refreshPortfolio`
 - `trading:approveProposal`
@@ -53,8 +54,8 @@ WORKOS_ALLOWED_USER_IDS=user_<first-user>,user_<second-user>
 
 `WORKOS_ALLOWED_USER_IDS` is the only supported allowlist variable. Each value
 must be a WorkOS user subject. A subject that is not in this list is rejected
-before any public function reads or writes data. Provision one actor-bound
-Railway Pi runtime for each value.
+before any public function reads or writes data. Use one actor-bound Pi
+runtime per user or explicitly configure a shared Pi runtime.
 
 ## Private service routes
 
@@ -67,6 +68,7 @@ Pi calls these Convex HTTP Actions with
 - `POST /service/broker-credentials/get`
 - `POST /service/broker-credentials/put`
 - `POST /service/broker-credentials/delete`
+- `POST /service/broker-connections/status`
 
 The Discord gateway calls `POST /http/discord` on the self-hosted public URL
 with `Authorization: Bearer $DISCORD_GATEWAY_SHARED_SECRET`. The dedicated
@@ -107,10 +109,8 @@ returns `{schemaVersion:1,deleted:boolean,revision:number}`. A stale expected
 revision returns `409`. The service secret is required for all three routes.
 The routes never accept or return plaintext broker tokens.
 
-The Robinhood provider redirects to the public Convex URL. The HTTP Action is
-registered at `/broker/robinhood/callback`, so the self-hosted public path is:
-
-- `GET /http/broker/robinhood/callback`
+Pi reports a revoked connection to the status route as `reauth_required`.
+Use the WorkOS-authenticated connection form to authorize it again.
 
 The result route parses the complete event and final-message contract before it
 checks the canonical SHA-256 payload hash. It accepts only contiguous result
@@ -126,9 +126,13 @@ WEB_APP_ORIGIN=https://trishula.example.com
 ```
 
 Keep `SERVICE_SHARED_SECRET` and `DISCORD_GATEWAY_SHARED_SECRET` out of browser
-variables, source files, logs, and Convex records. Convex derives the private Pi service name from the trusted
-actor ID as `pi-u-${sha256(actorId).slice(0,20)}` and appends the configured
-private-domain suffix. There is no singleton Pi execution URL.
+variables, source files, logs, and Convex records. By default, Convex derives
+the private Pi service name from the trusted actor ID as
+`pi-u-${sha256(actorId).slice(0,20)}` and appends the private-domain suffix.
+For a shared Pi deployment, set `EXECUTION_BASE_URL` in the Convex function
+environment to the private service URL and enable `MULTI_ACTOR_ENABLED` on Pi.
+The request still carries the WorkOS actor ID. Journal requests use
+`JOURNAL_AGENT_BASE_URL` first when configured.
 
 Railway service variables and Convex function variables are separate stores.
 The `convex-functions` Railway service derives a short-lived admin key and
@@ -136,19 +140,24 @@ copies only the allowlisted WorkOS and service variables into the Convex
 function environment. It withholds detailed deploy output so credentials do
 not enter build logs.
 
-The callback route accepts the provider's `code` and `state`, hashes and
-atomically consumes the state mapping, sends the exchange to the actor's Pi
-service, and returns a `303` redirect to
-`${WEB_APP_ORIGIN}/broker/connected` or `${WEB_APP_ORIGIN}/broker/failed`. It
-never places `code` or `state` in the redirect URL.
-The public callback is the only OAuth completion path. Browser functions do not
-accept or exchange a Robinhood `code` or `state`.
+## Robinhood sign-in
+
+Start the connection in the signed-in app. After Robinhood authorization,
+copy the browser address into the connection form. The default redirect
+`http://127.0.0.1:8787/callback` can show a connection error because the
+browser has no local listener. Keep this address private.
+
+`trading:completeRobinhoodConnection` checks the WorkOS owner, exact redirect
+endpoint, and state hash before consuming the state once. The transaction
+expires in 20 minutes. Only Pi exchanges the authorization code for tokens.
+The legacy `GET /http/broker/robinhood/callback` route shows instructions.
+It cannot complete or cancel a connection.
 
 ## Trading safety boundary
 
 Convex records broker connection metadata and an opaque encrypted Robinhood
-credential envelope. The actor-bound Pi encrypts the record with AES-256-GCM
-and its independent runtime key before it calls the service routes. Convex
+credential envelope. Pi encrypts the record with AES-256-GCM and a key
+derived for the actor before it calls the service routes. Convex
 never decrypts or receives plaintext tokens. Internal vault writes and deletes
 use an expected revision. Vault audit events record provider, operation,
 revision, key version, algorithm, and presence metadata, never ciphertext.

@@ -10,7 +10,6 @@ import {
 } from "react-router-dom";
 import type { ProductionRuntimeConfig } from "../config/runtime";
 import { useConnectionState } from "../convex/client";
-import { Composer } from "../features/composer/Composer";
 import {
   BottomNavigation,
   PrimaryRail,
@@ -19,8 +18,8 @@ import {
   isChatPathname,
   isJournalPathname,
 } from "../features/navigation/routes";
+import { AskPage } from "../features/threads/AskPage";
 import { ThreadSidebar } from "../features/threads/ThreadSidebar";
-import { Welcome } from "../features/threads/Welcome";
 import { AuthStage } from "./AuthStage";
 import { RecoveryBanner } from "./RecoveryBanner";
 
@@ -222,14 +221,7 @@ function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
           <JournalPage />
         </Suspense>
       }
-      askElement={
-        <>
-          <main className="workspace-body workspace-body--with-composer">
-            <Welcome />
-          </main>
-          <Composer activeRun={null} />
-        </>
-      }
+      askElement={<AskPage />}
       threadElement={
         <Suspense
           fallback={
@@ -262,7 +254,7 @@ function ProtectedApp({ config }: { config: ProductionRuntimeConfig }) {
   if (window.location.pathname === "/login") return <WorkOSLoginRoute />;
   if (isLoading || !user || convexAuth.isLoading || !convexAuth.isAuthenticated)
     return <AuthStage />;
-  return <AuthenticatedApp config={config} />;
+  return <AuthenticatedApp key={user.id} config={config} />;
 }
 
 export function App({ config }: { config: ProductionRuntimeConfig }) {

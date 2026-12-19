@@ -15,12 +15,6 @@ import {
   MAX_CREDENTIAL_VAULT_CIPHERTEXT_LENGTH,
   MAX_CREDENTIAL_VAULT_FIELD_LENGTH,
 } from "./lib/credential_vault.js";
-import {
-  requireRobinhoodOAuthCode,
-  requireRobinhoodOAuthState,
-  requireWebAppOrigin,
-} from "./lib/robinhood_oauth.js";
-import { executionRequest } from "./lib/execution.js";
 import { authorizedServiceRequest, constantTimeEqual } from "./lib/service_auth.js";
 import { discordGateway } from "./discord_http.js";
 import {
@@ -293,10 +287,12 @@ const credentialVaultDeleteSchema = z.object({
   expectedRevision: credentialVaultRevision,
 }).strict();
 
-const robinhoodConnectedResponseSchema = z.object({
-  status: z.literal("connected"),
-  label: z.string().trim().min(1).optional(),
-  grantedScopes: z.array(z.string()).default([]),
+const brokerConnectionStatusUpdateSchema = z.object({
+  schemaVersion: z.literal(1),
+  actorId: credentialVaultOwnerId,
+  provider: z.literal(CREDENTIAL_VAULT_PROVIDER),
+  status: z.enum(["disconnected", "reauth_required", "error"]),
+  errorCode: z.string().trim().min(1).max(128).optional(),
 }).strict();
 
 const tradeProposalSchema = rawTradeProposalSchema.transform((value): TradeProposalArguments => {
@@ -393,13 +389,6 @@ interface CredentialVaultAuditRequest {
   algorithm?: "A256GCM";
 }
 
-interface ConnectedConnectionRequest {
-  ownerId: string;
-  status: "connected";
-  grantedScopes: string[];
-  label?: string;
-}
-
 function json<TBody>(body: TBody, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: jsonHeaders });
 }
@@ -431,21 +420,6 @@ async function parsedBody<T>(
 
 function isCredentialVaultRevisionConflict(error: Error): boolean {
   return error.message === "Credential vault revision conflict.";
-}
-
-function brokerCallbackRedirect(status: "connected" | "failed"): Response {
-  const location = new URL(
-    status === "connected" ? "/broker/connected" : "/broker/failed",
-    `${requireWebAppOrigin()}/`,
-  );
-  return new Response(null, {
-    status: 303,
-    headers: {
-      "cache-control": "no-store",
-      location: location.toString(),
-      "referrer-policy": "no-referrer",
-    },
-  });
 }
 
 async function validatedResultPayload(
@@ -600,52 +574,39 @@ export const credentialVaultDelete = httpAction(async (ctx, request) => {
   }
 });
 
-export const robinhoodCallback = httpAction(async (ctx, request) => {
-  let code: string;
-  let state: string;
-  try {
-    const url = new URL(request.url);
-    code = requireRobinhoodOAuthCode(url.searchParams.get("code") ?? "");
-    state = requireRobinhoodOAuthState(url.searchParams.get("state") ?? "");
-  } catch {
-    return brokerCallbackRedirect("failed");
-  }
+interface BrokerConnectionStatusRequest {
+  ownerId: string;
+  status: "disconnected" | "reauth_required" | "error";
+  errorCode?: string;
+}
 
-  let ownerId: string | undefined;
-  try {
-    const transaction = await ctx.runMutation(
-      internal.trading.consumeBrokerOAuthTransaction,
-      { stateHash: await sha256Hex(state) },
-    );
-    if (!transaction) return brokerCallbackRedirect("failed");
-    ownerId = transaction.ownerId;
-    const response = await executionRequest(
-      ownerId,
-      "/connections/robinhood/complete",
-      { actorId: ownerId, code, state },
-    );
-    if (!response.ok) throw new Error("Robinhood authorization could not finish.");
-    const parsed = robinhoodConnectedResponseSchema.safeParse(await response.json());
-    if (!parsed.success) throw new Error("Robinhood did not confirm the connection.");
-    const connectionArgs: ConnectedConnectionRequest = {
-      ownerId,
-      status: "connected",
-      grantedScopes: parsed.data.grantedScopes,
-    };
-    if (parsed.data.label !== undefined) connectionArgs.label = parsed.data.label;
-    await ctx.runMutation(internal.trading.setConnectionStatus, connectionArgs);
-    return brokerCallbackRedirect("connected");
-  } catch {
-    if (ownerId !== undefined) {
-      await ctx.runMutation(internal.trading.setConnectionStatus, {
-        ownerId,
-        status: "error",
-        errorCode: "authorization_callback_failed",
-      });
-    }
-    return brokerCallbackRedirect("failed");
-  }
+export const brokerConnectionStatus = httpAction(async (ctx, request) => {
+  if (!authorized(request)) return json({ error: "Unauthorized." }, 401);
+  const body = await parsedBody(request, brokerConnectionStatusUpdateSchema);
+  if (!body) return json({ error: "Invalid broker connection status request." }, 400);
+  const statusArgs: BrokerConnectionStatusRequest = {
+    ownerId: body.actorId,
+    status: body.status,
+  };
+  if (body.errorCode !== undefined) statusArgs.errorCode = body.errorCode;
+  const updated = await ctx.runMutation(internal.trading.setConnectionStatus, statusArgs);
+  return json({ schemaVersion: 1, updated, status: body.status });
 });
+
+// A provider redirect has no WorkOS identity. Only the signed-in action can
+// consume the transaction, including when Robinhood returns an OAuth error.
+export const robinhoodCallback = httpAction(async () =>
+  new Response(
+    "If you started this connection, copy the full address and paste it into the Robinhood connection form in your signed-in app. Do not share this address.",
+    {
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      },
+    },
+  ),
+);
 
 const http = httpRouter();
 
@@ -670,6 +631,11 @@ http.route({
   path: "/service/broker-credentials/delete",
   method: "POST",
   handler: credentialVaultDelete,
+});
+http.route({
+  path: "/service/broker-connections/status",
+  method: "POST",
+  handler: brokerConnectionStatus,
 });
 http.route({
   path: "/broker/robinhood/callback",

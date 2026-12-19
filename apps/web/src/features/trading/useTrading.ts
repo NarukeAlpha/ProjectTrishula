@@ -6,6 +6,7 @@ import { safeRobinhoodAuthorizationUrl } from "./robinhoodAuthorization";
 
 export type TradingOperation =
   | "connecting"
+  | "completing"
   | "disconnecting"
   | "refreshing"
   | "approving"
@@ -19,6 +20,7 @@ export interface TradingController {
   isLoading: boolean;
   operation: TradingOperation | null;
   clearError(): void;
+  completeAuthorization(callbackUrl: string): Promise<void>;
   decide(proposalId: string, decision: "approve" | "reject"): Promise<void>;
   dismissAuthorization(): void;
   refresh(): Promise<void>;
@@ -28,6 +30,9 @@ export interface TradingController {
 export function useTrading(): TradingController {
   const dashboardResult = useQuery(publicApi.trading.getDashboard, {});
   const startConnection = useAction(publicApi.trading.startRobinhoodConnection);
+  const completeConnection = useAction(
+    publicApi.trading.completeRobinhoodConnection,
+  );
   const disconnectRobinhood = useAction(publicApi.trading.disconnectRobinhood);
   const refreshPortfolio = useAction(publicApi.trading.refreshPortfolio);
   const approveProposal = useAction(publicApi.trading.approveProposal);
@@ -45,9 +50,10 @@ export function useTrading(): TradingController {
   const dismissAuthorization = useCallback(() => setAuthorizationUrl(null), []);
 
   useEffect(() => {
-    if (dashboard.brokerConnection === "connected") {
+    if (dashboard.brokerConnection !== "connecting") {
       setAuthorizationUrl(null);
     }
+    if (dashboard.brokerConnection === "connected") setError(null);
   }, [dashboard.brokerConnection]);
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -72,7 +78,7 @@ export function useTrading(): TradingController {
       try {
         await disconnectRobinhood({});
       } catch {
-        setError("Signal could not disconnect Robinhood. Try again.");
+        setError("Could not disconnect Robinhood. Try again.");
       } finally {
         setOperation(null);
       }
@@ -91,12 +97,8 @@ export function useTrading(): TradingController {
         setAuthorizationUrl(safeUrl);
         return;
       }
-      if (result.status === "connected") {
-        setAuthorizationUrl(null);
-        await refreshPortfolio({});
-      }
     } catch {
-      setError("Signal could not start the Robinhood connection. Try again.");
+      setError("Could not start Robinhood sign-in. Try again.");
     } finally {
       setOperation(null);
     }
@@ -104,9 +106,27 @@ export function useTrading(): TradingController {
     dashboard.brokerConnection,
     disconnectRobinhood,
     operation,
-    refreshPortfolio,
     startConnection,
   ]);
+
+  const completeAuthorization = useCallback(
+    async (callbackUrl: string): Promise<void> => {
+      if (operation) return;
+      setError(null);
+      setOperation("completing");
+      try {
+        await completeConnection({ callbackUrl });
+        setAuthorizationUrl(null);
+      } catch {
+        setError(
+          "Could not finish Robinhood sign-in. Start a new connection and paste the new redirect URL.",
+        );
+      } finally {
+        setOperation(null);
+      }
+    },
+    [completeConnection, operation],
+  );
 
   const decide = useCallback(
     async (
@@ -157,10 +177,16 @@ export function useTrading(): TradingController {
     dashboard,
     authorizationUrl,
     decisionBusyId,
-    error,
+    error:
+      dashboardResult?.connection?.errorCode === "authorization_expired"
+        ? "The Robinhood sign-in link expired. Connect again to get a new link."
+        : dashboardResult?.connection?.errorCode === "authorization_denied"
+          ? "Robinhood access was denied. Connect again to try another sign-in."
+          : error,
     isLoading: dashboardResult === undefined,
     operation,
     clearError,
+    completeAuthorization,
     decide,
     dismissAuthorization,
     refresh,

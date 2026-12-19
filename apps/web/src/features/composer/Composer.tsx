@@ -2,6 +2,10 @@ import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { CommandUncertainError, useCommands } from "../../commands/useCommands";
 import type { ActiveRunReadModel } from "../../convex/types";
+import {
+  containsRobinhoodSignInLink,
+  ROBINHOOD_CHAT_WARNING,
+} from "../trading/robinhoodAuthorization";
 
 function isActive(run: ActiveRunReadModel | null): run is ActiveRunReadModel {
   return (
@@ -95,7 +99,14 @@ export function Composer({
           placeholder="Ask about your portfolio or a trade idea…"
           value={text}
           disabled={busy || activeRun?.run.status === "cancellation_requested"}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            if (containsRobinhoodSignInLink(event.target.value)) {
+              setError(ROBINHOOD_CHAT_WARNING);
+              return;
+            }
+            if (error === ROBINHOOD_CHAT_WARNING) setError(null);
+            setText(event.target.value);
+          }}
           onKeyDown={keyDown}
         />
         <div className="composer-footer">

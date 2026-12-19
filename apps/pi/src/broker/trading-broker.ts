@@ -5,6 +5,7 @@ import { canonicalJson } from "../results/canonical-json.js";
 import type { CanonicalJsonValue } from "../results/canonical-json.js";
 import {
   APPLICATION_MCP_TOOLS,
+  isReadOnlyRobinhoodTool,
   ROBINHOOD_MCP_URL,
   RobinhoodMcpClient,
   type ApplicationMcpTool,
@@ -19,9 +20,13 @@ import type {
   TradeProposalInput,
   TradingBroker,
   ApplicationToolArguments,
+  McpDiscoveredTool,
+  McpToolSchemaObject,
+  RobinhoodRunSession,
+  RobinhoodSessionOpenResult,
 } from "./types.js";
 import type { RobinhoodMcpClientOptions } from "./mcp-client.js";
-import { assertBoundActor } from "../identity/actor-binding.js";
+import { assertBoundActor, interactiveActorBinding } from "../identity/actor-binding.js";
 
 export interface TradingBrokerOptions {
   fetchFn?: typeof fetch;
@@ -191,8 +196,75 @@ function fingerprintFor(input: TradeProposalInput): string {
   }), "utf8").digest("hex");
 }
 
+const MOCK_DISCOVERED_TOOLS: readonly McpDiscoveredTool[] = [
+  {
+    name: "get_accounts",
+    description: "Read a simulated Robinhood account summary.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "get_portfolio",
+    description: "Read simulated Robinhood portfolio totals.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "get_equity_positions",
+    description: "Read simulated Robinhood equity positions.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "get_equity_quotes",
+    description: "Read simulated Robinhood equity quotes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: { type: "string" },
+        symbols: { type: "array", items: { type: "string" } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_equity_orders",
+    description: "Read simulated Robinhood equity orders.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
 function mockConnection(): RobinhoodConnectionStatus {
   return { status: "connected", label: "Mock Robinhood", grantedScopes: ["read", "trade"] };
+}
+
+export type ChatBrokerState =
+  | { status: "connected"; session: RobinhoodRunSession; tools: readonly McpDiscoveredTool[] }
+  | { status: "disconnected" | "reauth_required" | "unavailable" };
+
+export async function openChatBrokerSession(
+  broker: TradingBroker | undefined,
+  actorId: string,
+  signal: AbortSignal,
+): Promise<ChatBrokerState> {
+  if (!broker) return { status: "disconnected" };
+  let opened: RobinhoodSessionOpenResult;
+  try {
+    opened = await broker.openRunSession(actorId, signal);
+  } catch {
+    return { status: "unavailable" };
+  }
+  if (opened.status !== "connected") return { status: opened.status };
+  const { session } = opened;
+  const tools = session.tools.filter(isReadOnlyRobinhoodTool);
+  if (session.actorId !== actorId || !tools.length) {
+    await session.close().catch(() => undefined);
+    return { status: "unavailable" };
+  }
+  return { status: "connected", session, tools };
 }
 
 export class TradingBrokerService implements TradingBroker {
@@ -208,12 +280,14 @@ export class TradingBrokerService implements TradingBroker {
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? Date.now;
     if (config.brokerMode === "robinhood") {
-      if (!config.boundActorId) throw new Error("BOUND_ACTOR_ID is required in Robinhood mode.");
+      if (!config.multiActorEnabled && !config.boundActorId) {
+        throw new Error("BOUND_ACTOR_ID is required in Robinhood mode unless MULTI_ACTOR_ENABLED is true.");
+      }
       if (!config.piCredentialEncryptionKey) {
         throw new Error("PI_CREDENTIAL_ENCRYPTION_KEY is required in Robinhood mode.");
       }
       this.store = options.store ?? new ConvexActorStore({
-        actorId: config.boundActorId,
+        boundActorId: interactiveActorBinding(config),
         siteUrl: config.convexSiteUrl,
         sharedSecret: config.sharedSecret,
         encryptionKey: config.piCredentialEncryptionKey,
@@ -230,6 +304,7 @@ export class TradingBrokerService implements TradingBroker {
           redirectUri: config.robinhoodOAuthRedirectUri,
           fetchFn: this.fetchFn,
           now: this.now,
+          onReauthRequired: (actorId, errorCode) => this.notifyReauthRequired(actorId, errorCode),
         };
         if (config.robinhoodOAuthClientId) mcpOptions.clientId = config.robinhoodOAuthClientId;
         this.mcp = new RobinhoodMcpClient(mcpOptions);
@@ -266,7 +341,9 @@ export class TradingBrokerService implements TradingBroker {
 
   async disconnect(actorId: string): Promise<RobinhoodConnectionStatus> {
     this.assertBoundActor(actorId);
-    for (const key of this.proposals.keys()) if (key.startsWith(`${actorId}:`)) this.proposals.delete(key);
+    for (const [key, proposal] of this.proposals) {
+      if (proposal.actorId === actorId) this.proposals.delete(key);
+    }
     if (this.config.brokerMode === "mock") {
       this.mockConnections.delete(actorId);
       return { status: "disconnected" };
@@ -300,6 +377,8 @@ export class TradingBrokerService implements TradingBroker {
         "content-type": "application/json",
       },
       body: JSON.stringify(convexTradeProposalPayload(proposal)),
+      redirect: "error",
+      signal: AbortSignal.timeout(this.config.requestTimeoutMs),
     });
     if (!response.ok) throw new Error("Trade proposal could not be recorded.");
     this.proposals.set(`${input.actorId}:${proposal.proposalId}`, proposal);
@@ -333,10 +412,53 @@ export class TradingBrokerService implements TradingBroker {
     return this.mcp!.callTool(actorId, name, args, signal);
   }
 
+  async openRunSession(actorId: string, signal?: AbortSignal): Promise<RobinhoodSessionOpenResult> {
+    this.assertBoundActor(actorId);
+    if (this.config.brokerMode === "mock") {
+      if (!this.mockConnections.has(actorId)) return { status: "disconnected" };
+      return {
+        status: "connected",
+        session: {
+          actorId,
+          tools: MOCK_DISCOVERED_TOOLS,
+          callTool: async (name, args) => {
+            const matched = APPLICATION_MCP_TOOLS.find((candidate) => candidate === name);
+            if (!matched) {
+              throw new Error(`Mock Robinhood tool ${name} is unavailable.`);
+            }
+            return { simulated: true, data: this.mockTool(matched, args) };
+          },
+          close: async () => undefined,
+        },
+      };
+    }
+    return this.mcp!.openRunSession(actorId, signal);
+  }
+
   async dispose(): Promise<void> {
     this.proposals.clear();
     this.submissions.clear();
     this.mockConnections.clear();
+  }
+
+  private async notifyReauthRequired(actorId: string, errorCode: string): Promise<void> {
+    const response = await this.fetchFn(`${this.config.convexSiteUrl}/service/broker-connections/status`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${this.config.sharedSecret}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        actorId,
+        provider: "robinhood",
+        status: "reauth_required",
+        errorCode,
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(this.config.requestTimeoutMs),
+    });
+    if (!response.ok) throw new Error("Robinhood reauthorization status could not be recorded.");
   }
 
   private validateOrder(input: TradeProposalInput): void {
@@ -354,10 +476,11 @@ export class TradingBrokerService implements TradingBroker {
 
   private assertBoundActor(actorId: string): void {
     safeActorId(actorId);
-    if (this.config.boundActorId) assertBoundActor(this.config.boundActorId, actorId);
+    const boundActorId = interactiveActorBinding(this.config);
+    if (boundActorId) assertBoundActor(boundActorId, actorId);
   }
 
-  private mockTool(name: ApplicationMcpTool, args: ApplicationToolArguments): CanonicalJsonValue {
+  private mockTool(name: ApplicationMcpTool, args: ApplicationToolArguments | McpToolSchemaObject): CanonicalJsonValue {
     const portfolio = mockPortfolio(this.now());
     if (name === "get_portfolio") return JSON.parse(JSON.stringify(portfolio));
     if (name === "get_equity_positions") return JSON.parse(JSON.stringify(portfolio.positions));
@@ -365,7 +488,7 @@ export class TradingBrokerService implements TradingBroker {
     if (name === "get_equity_orders") return [];
     if (name === "get_equity_quotes") {
       const parsedSymbols = z.array(z.string()).safeParse(args.symbols);
-      const symbols = parsedSymbols.success ? parsedSymbols.data : args.symbol !== undefined ? [args.symbol] : ["AAPL"];
+      const symbols = parsedSymbols.success ? parsedSymbols.data : [z.string().parse(args.symbol ?? "AAPL")];
       return symbols.map((symbol) => ({ symbol, price: 250, capturedAt: portfolio.capturedAt }));
     }
     return [];

@@ -1,5 +1,9 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  auth,
+  refreshAuthorization,
+  type OAuthClientProvider,
+} from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
@@ -7,7 +11,10 @@ import type {
   OAuthClientMetadata,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import type { CanonicalJsonValue } from "../results/canonical-json.js";
 import {
   defaultConnection,
@@ -16,14 +23,27 @@ import {
   type StoredOAuthTransaction,
   type StoredRobinhoodConnection,
 } from "./actor-store.js";
-import type { ApplicationToolArguments } from "./types.js";
+import type {
+  ApplicationToolArguments,
+  McpDiscoveredTool,
+  McpToolSchemaObject,
+  RobinhoodRunSession,
+  RobinhoodSessionOpenResult,
+} from "./types.js";
 
 export const ROBINHOOD_MCP_URL = "https://agent.robinhood.com/mcp/trading";
 export const ROBINHOOD_MCP_ISSUER = "https://agent.robinhood.com/mcp/trading";
+export const ROBINHOOD_OAUTH_TOKEN_URL = "https://api.robinhood.com/oauth2/token/";
 export const ROBINHOOD_OAUTH_SCOPE = "internal";
 export const OAUTH_TRANSACTION_TTL_MS = 20 * 60 * 1_000;
+export const TOKEN_REFRESH_SKEW_MS = 5 * 60 * 1_000;
+const DEFAULT_ROBINHOOD_FETCH_TIMEOUT_MS = 20_000;
 
 const ROBINHOOD_AUTHORIZATION_URL = "https://robinhood.com/oauth";
+const ALLOWED_ROBINHOOD_API_HOSTS: ReadonlySet<string> = new Set([
+  "agent.robinhood.com",
+  "api.robinhood.com",
+]);
 const CLIENT_REGISTRATION_PROFILE_VERSION = 1 as const;
 
 export const APPLICATION_MCP_TOOLS = [
@@ -37,10 +57,21 @@ export const APPLICATION_MCP_TOOLS = [
 export type ApplicationMcpTool = (typeof APPLICATION_MCP_TOOLS)[number];
 
 export interface RobinhoodConnectionStatus {
-  status: "authorization_required" | "connected" | "disconnected";
+  status: "authorization_required" | "connected" | "reauth_required" | "disconnected";
   authorizationUrl?: string;
   label?: string;
   grantedScopes?: string[];
+  errorCode?: string;
+}
+
+export class RobinhoodReauthRequiredError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RobinhoodReauthRequiredError";
+  }
 }
 
 interface AuthStartOptions {
@@ -63,9 +94,69 @@ export interface RobinhoodMcpClientOptions {
   redirectUri: string;
   clientId?: string;
   fetchFn?: FetchLike;
+  fetchTimeoutMs?: number;
   now?: () => number;
   authorize?: Authorize;
   verifyConnection?: (actorId: string) => Promise<void>;
+  onReauthRequired?: (actorId: string, errorCode: string) => Promise<void>;
+}
+
+// Only expose reviewed reads from Robinhood's external agent tool catalog.
+// Annotations can veto a tool, but cannot grant access to new operations.
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  ...APPLICATION_MCP_TOOLS,
+  "get_realized_pnl",
+  "get_pnl_trade_history",
+  "get_advanced_orders",
+  "get_equity_tax_lots",
+  "get_equity_historicals",
+  "get_equity_fundamentals",
+  "get_equity_price_book",
+  "get_equity_technical_indicators",
+  "get_financials",
+  "get_earnings_results",
+  "get_earnings_calendar",
+  "get_indexes",
+  "get_index_quotes",
+  "get_index_historicals",
+  "get_watchlists",
+  "get_watchlist_items",
+  "get_option_watchlist",
+  "get_option_chains",
+  "get_option_historicals",
+  "get_option_instruments",
+  "get_option_quotes",
+  "get_option_positions",
+  "get_option_orders",
+  "get_currency_pairs",
+  "get_crypto_orders",
+  "get_crypto_positions",
+  "get_crypto_quotes",
+  "get_crypto_tax_lots",
+]);
+
+export interface ToolReadOnlyCandidate {
+  readonly name: string;
+  readonly annotations?: {
+    readonly readOnlyHint?: boolean | undefined;
+    readonly destructiveHint?: boolean | undefined;
+  } | undefined;
+}
+
+export function isReadOnlyRobinhoodTool(tool: ToolReadOnlyCandidate): boolean {
+  return READ_ONLY_TOOLS.has(tool.name)
+    && tool.annotations?.destructiveHint !== true
+    && tool.annotations?.readOnlyHint !== false;
+}
+
+export function isLoopbackRedirectUri(redirectUri: string): boolean {
+  try {
+    const parsed = new URL(redirectUri);
+    const host = parsed.hostname.toLowerCase();
+    return parsed.protocol === "http:" && (host === "127.0.0.1" || host === "localhost" || host === "[::1]");
+  } catch {
+    return false;
+  }
 }
 
 function safeActorId(actorId: string): void {
@@ -78,8 +169,36 @@ function stateMatches(expected: string, supplied: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+function createGuardedRobinhoodFetch(
+  baseFetch: FetchLike,
+  timeoutMs: number,
+): FetchLike {
+  return async (input, init) => {
+    const url = input instanceof URL ? input : new URL(input);
+    const host = url.hostname.toLowerCase();
+    if (
+      url.protocol !== "https:"
+      || !ALLOWED_ROBINHOOD_API_HOSTS.has(host)
+      || url.username !== ""
+      || url.password !== ""
+      || (url.port !== "" && url.port !== "443")
+    ) {
+      throw new Error("Blocked outbound request outside the allowlisted Robinhood HTTPS hosts.");
+    }
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal
+      ? AbortSignal.any([init.signal, timeoutSignal])
+      : timeoutSignal;
+    return baseFetch(url, {
+      ...init,
+      redirect: "error",
+      signal,
+    });
+  };
+}
+
 interface RobinhoodClientMetadata extends OAuthClientMetadata {
-  application_type: "web";
+  application_type: "web" | "native";
   scope: typeof ROBINHOOD_OAUTH_SCOPE;
 }
 
@@ -89,8 +208,8 @@ function clientMetadata(redirectUri: string): RobinhoodClientMetadata {
     token_endpoint_auth_method: "none",
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
-    client_name: "Phone Trading POC",
-    application_type: "web",
+    client_name: "Project Trishula",
+    application_type: isLoopbackRedirectUri(redirectUri) ? "native" : "web",
     scope: ROBINHOOD_OAUTH_SCOPE,
   };
 }
@@ -124,7 +243,10 @@ function registrationMatches(
 function storedClientInformation(
   clientInformation: OAuthClientInformationMixed,
 ): OAuthClientInformationMixed {
-  const result: OAuthClientInformationMixed = { client_id: clientInformation.client_id };
+  const result: OAuthClientInformationMixed = {
+    client_id: clientInformation.client_id,
+    issuer: ROBINHOOD_MCP_ISSUER,
+  };
   if (clientInformation.client_secret !== undefined) result.client_secret = clientInformation.client_secret;
   if (clientInformation.client_id_issued_at !== undefined) {
     result.client_id_issued_at = clientInformation.client_id_issued_at;
@@ -139,6 +261,9 @@ function requireDynamicRegistration(
   clientInformation: OAuthClientInformationMixed,
   redirectUri: string,
 ): void {
+  if (clientInformation.issuer !== undefined && clientInformation.issuer !== ROBINHOOD_MCP_ISSUER) {
+    throw new Error("Robinhood registration issuer is invalid.");
+  }
   if (!("redirect_uris" in clientInformation)) {
     throw new Error("Robinhood returned incomplete client registration metadata.");
   }
@@ -212,10 +337,29 @@ interface McpToolResult {
   readonly content?: readonly McpTextContent[];
 }
 
-interface TransportOptions {
-  authProvider: ActorOAuthProvider;
-  requestInit: RequestInit;
-  fetch?: FetchLike;
+const jsonRecordSchema = z.record(z.string(), z.json());
+
+interface MutableToolSchemaObject {
+  [key: string]: CanonicalJsonValue;
+}
+
+function normalizedToolSchema(rawSchema: Tool["inputSchema"]): McpToolSchemaObject {
+  const fallback: McpToolSchemaObject = {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  };
+  if (!rawSchema) return fallback;
+  const parsed = jsonRecordSchema.safeParse(rawSchema);
+  if (!parsed.success) return fallback;
+  const schema: MutableToolSchemaObject = { ...parsed.data };
+  if (schema.type !== "object") {
+    schema.type = "object";
+  }
+  if (!schema.properties || Array.isArray(schema.properties) || !(schema.properties instanceof Object)) {
+    schema.properties = {};
+  }
+  return schema;
 }
 
 function normalizedToolData(result: McpToolResult): CanonicalJsonValue {
@@ -225,12 +369,39 @@ function normalizedToolData(result: McpToolResult): CanonicalJsonValue {
   if (!content) return {};
   const text = content.map((part) => part.text).join("\n");
   if (!text) return {};
+  const bounded = text.slice(0, 64 * 1024);
   try {
     // SAFETY: MCP text content is parsed only as the bounded JSON result returned by the approved tool.
-    return JSON.parse(text) as CanonicalJsonValue;
+    return JSON.parse(bounded) as CanonicalJsonValue;
   } catch {
-    return { text: text.slice(0, 64 * 1024) };
+    return { text: bounded };
   }
+}
+
+function tokenExpiryFrom(tokens: OAuthTokens, obtainedAt: number): number | undefined {
+  if (tokens.expires_in === undefined || !Number.isFinite(tokens.expires_in) || tokens.expires_in < 0) {
+    return undefined;
+  }
+  return obtainedAt + Math.round(tokens.expires_in * 1_000);
+}
+
+function withTokens(
+  current: StoredRobinhoodConnection,
+  tokens: OAuthTokens,
+  obtainedAt: number,
+): StoredRobinhoodConnection {
+  if (tokens.issuer !== undefined && tokens.issuer !== ROBINHOOD_MCP_ISSUER) {
+    throw new Error("Robinhood token issuer is invalid.");
+  }
+  return {
+    ...current,
+    tokens: { ...tokens, issuer: ROBINHOOD_MCP_ISSUER },
+    tokenObtainedAt: obtainedAt,
+    tokenExpiresAt: tokenExpiryFrom(tokens, obtainedAt),
+    grantedScopes: tokens.scope?.split(" ").filter(Boolean) ?? current.grantedScopes,
+    updatedAt: obtainedAt,
+    reauthReason: undefined,
+  };
 }
 
 class ActorOAuthProvider implements OAuthClientProvider {
@@ -240,7 +411,16 @@ class ActorOAuthProvider implements OAuthClientProvider {
     private readonly redirectUri: string,
     private readonly configuredClientId: string | undefined,
     private readonly now: () => number,
+    private readonly expectedState: string,
   ) {}
+
+  private transaction(connection: StoredRobinhoodConnection): StoredOAuthTransaction {
+    const transaction = currentTransaction(connection);
+    if (!stateMatches(transaction.state, this.expectedState)) {
+      throw new Error("Robinhood authorization changed. Start again.");
+    }
+    return transaction;
+  }
 
   get redirectUrl(): string {
     return this.redirectUri;
@@ -252,7 +432,7 @@ class ActorOAuthProvider implements OAuthClientProvider {
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     const record = await this.store.read(this.actorId);
-    if (this.configuredClientId) return { client_id: this.configuredClientId };
+    if (this.configuredClientId) return { client_id: this.configuredClientId, issuer: ROBINHOOD_MCP_ISSUER };
     if (
       record?.clientInformation
       && registrationMatches(record.clientRegistration, registrationBinding(this.redirectUri))
@@ -264,12 +444,16 @@ class ActorOAuthProvider implements OAuthClientProvider {
 
   async saveClientInformation(clientInformation: OAuthClientInformationMixed): Promise<void> {
     requireDynamicRegistration(clientInformation, this.redirectUri);
-    await this.store.update(this.actorId, (current) => ({
-      ...(current ?? defaultConnection(this.actorId)),
-      clientInformation: storedClientInformation(clientInformation),
-      clientRegistration: registrationBinding(this.redirectUri),
-      updatedAt: this.now(),
-    }));
+    await this.store.update(this.actorId, (current) => {
+      const connection = requiredConnection(current);
+      this.transaction(connection);
+      return {
+        ...connection,
+        clientInformation: storedClientInformation(clientInformation),
+        clientRegistration: registrationBinding(this.redirectUri),
+        updatedAt: this.now(),
+      };
+    });
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
@@ -277,18 +461,25 @@ class ActorOAuthProvider implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
-    await this.store.update(this.actorId, (current) => ({
-      ...(current ?? defaultConnection(this.actorId)),
-      tokens,
-      grantedScopes: tokens.scope?.split(" ").filter(Boolean) ?? current?.grantedScopes ?? [],
-      updatedAt: this.now(),
-    }));
+    await this.store.update(this.actorId, (current) => {
+      const connection = requiredConnection(current);
+      const transaction = this.transaction(connection);
+      if (transaction.consumedAt === undefined || transaction.expiresAt <= this.now()) {
+        throw new Error("Robinhood authorization changed during exchange.");
+      }
+      return {
+        ...withTokens(connection, tokens, this.now()),
+        connectionId: randomUUID(),
+        oauthTransaction: undefined,
+        label: "Robinhood",
+      };
+    });
   }
 
   async redirectToAuthorization(authorizationUrl: URL): Promise<void> {
     await this.store.update(this.actorId, (current) => {
       const connection = requiredConnection(current);
-      const transaction = currentTransaction(connection);
+      const transaction = this.transaction(connection);
       const clientId = this.configuredClientId ?? connection.clientInformation?.client_id;
       if (!clientId) throw new Error("Robinhood OAuth client is unavailable.");
       requireAuthorizationUrl(authorizationUrl, clientId, transaction);
@@ -303,7 +494,7 @@ class ActorOAuthProvider implements OAuthClientProvider {
   async saveCodeVerifier(codeVerifier: string): Promise<void> {
     await this.store.update(this.actorId, (current) => {
       const connection = requiredConnection(current);
-      const transaction = currentTransaction(connection);
+      const transaction = this.transaction(connection);
       return {
         ...connection,
         oauthTransaction: { ...transaction, codeVerifier },
@@ -313,23 +504,28 @@ class ActorOAuthProvider implements OAuthClientProvider {
   }
 
   async codeVerifier(): Promise<string> {
-    const transaction = currentTransaction(requiredConnection(await this.store.read(this.actorId)));
+    const transaction = this.transaction(requiredConnection(await this.store.read(this.actorId)));
     if (!transaction.codeVerifier) throw new Error("Robinhood OAuth code verifier is unavailable.");
     return transaction.codeVerifier;
   }
 
   async state(): Promise<string> {
-    return currentTransaction(requiredConnection(await this.store.read(this.actorId))).state;
+    return this.transaction(requiredConnection(await this.store.read(this.actorId))).state;
   }
 
   async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier"): Promise<void> {
     await this.store.update(this.actorId, (current) => {
-      const next = current ?? defaultConnection(this.actorId);
+      const next = requiredConnection(current);
+      this.transaction(next);
       if (scope === "all" || scope === "client") {
         next.clientInformation = undefined;
         next.clientRegistration = undefined;
       }
-      if (scope === "all" || scope === "tokens") next.tokens = undefined;
+      if (scope === "all" || scope === "tokens") {
+        next.tokens = undefined;
+        next.tokenObtainedAt = undefined;
+        next.tokenExpiresAt = undefined;
+      }
       if ((scope === "all" || scope === "verifier") && next.oauthTransaction) {
         const { authorizationUrl: _authorizationUrl, codeVerifier: _codeVerifier, ...transaction } = next.oauthTransaction;
         next.oauthTransaction = transaction;
@@ -343,8 +539,9 @@ class ActorOAuthProvider implements OAuthClientProvider {
 export class RobinhoodMcpClient {
   private readonly serverUrl: URL;
   private readonly now: () => number;
+  private readonly guardedFetch: FetchLike;
   private readonly authorize: Authorize;
-  private operationTail: Promise<void> = Promise.resolve();
+  private readonly actorLocks = new Map<string, Promise<void>>();
 
   constructor(private readonly options: RobinhoodMcpClientOptions) {
     this.serverUrl = new URL(options.serverUrl);
@@ -352,25 +549,25 @@ export class RobinhoodMcpClient {
       throw new Error("Robinhood MCP URL must be the fixed official HTTPS endpoint.");
     }
     this.now = options.now ?? Date.now;
+    this.guardedFetch = createGuardedRobinhoodFetch(
+      options.fetchFn ?? fetch,
+      options.fetchTimeoutMs ?? DEFAULT_ROBINHOOD_FETCH_TIMEOUT_MS,
+    );
     this.authorize = options.authorize ?? (async (provider, authorizationOptions) => {
-      if ("authorizationCode" in authorizationOptions) {
-        await auth(provider, authorizationOptions);
-      } else {
-        await auth(provider, authorizationOptions);
-      }
+      await auth(provider, authorizationOptions);
     });
   }
 
   start(actorId: string): Promise<RobinhoodConnectionStatus> {
-    return this.serialized(() => this.startUnlocked(actorId));
+    return this.serialized(actorId, () => this.startUnlocked(actorId));
   }
 
   complete(actorId: string, code: string, state: string): Promise<RobinhoodConnectionStatus> {
-    return this.serialized(() => this.completeUnlocked(actorId, code, state));
+    return this.serialized(actorId, () => this.completeUnlocked(actorId, code, state));
   }
 
   status(actorId: string): Promise<RobinhoodConnectionStatus> {
-    return this.serialized(async () => {
+    return this.serialized(actorId, async () => {
       safeActorId(actorId);
       const record = await this.options.store.read(actorId);
       return record ? this.statusFrom(record) : { status: "disconnected" };
@@ -378,51 +575,284 @@ export class RobinhoodMcpClient {
   }
 
   disconnect(actorId: string): Promise<RobinhoodConnectionStatus> {
-    return this.serialized(async () => {
+    return this.serialized(actorId, async () => {
       safeActorId(actorId);
       await this.options.store.delete(actorId);
       return { status: "disconnected" };
     });
   }
 
-  callTool(
+  async ensureFreshTokens(actorId: string): Promise<OAuthTokens> {
+    return this.serialized(actorId, () => this.ensureFreshTokensUnlocked(actorId));
+  }
+
+  async openRunSession(actorId: string, signal?: AbortSignal): Promise<RobinhoodSessionOpenResult> {
+    safeActorId(actorId);
+    signal?.throwIfAborted();
+    const existing = await this.serialized(actorId, async () => {
+      const record = await this.options.store.read(actorId);
+      if (record?.reauthReason && record.reauthPending) await this.notifyReauth(record);
+      return record;
+    });
+    if (existing?.reauthReason) return { status: "reauth_required", reason: existing.reauthReason };
+    if (!existing?.tokens) return { status: "disconnected" };
+    try {
+      const session = await this.connect(actorId, this.runFetch(existing), signal);
+      return { status: "connected", session };
+    } catch (error) {
+      if (error instanceof RobinhoodReauthRequiredError) {
+        return { status: "reauth_required", reason: error.code };
+      }
+      throw error;
+    }
+  }
+
+  // Keep the SDK's interactive OAuth flow out of background runs. A 401 can
+  // rotate a refresh token once, under the same actor lock as sign-in and unlink.
+  private runFetch(connection: StoredRobinhoodConnection): FetchLike {
+    const { actorId, connectionId } = connection;
+    const tokensForRun = (rejectedToken?: string) => this.serialized(actorId, async () => {
+      const current = await this.options.store.read(actorId);
+      if (!current?.tokens || current.connectionId !== connectionId) {
+        throw new Error("Robinhood connection changed. Start a new run.");
+      }
+      return this.ensureFreshTokensUnlocked(actorId, current, rejectedToken);
+    });
+    return async (input, init) => {
+      const tokens = await tokensForRun();
+      const response = await this.sendAuthorized(tokens, input, init);
+      if (response.status !== 401) return response;
+      await response.body?.cancel();
+      const refreshed = await tokensForRun(tokens.access_token);
+      const retry = await this.sendAuthorized(refreshed, input, init);
+      if (retry.status !== 401) return retry;
+      await retry.body?.cancel();
+      return this.serialized(actorId, () => this.requireReauth(
+        connection, refreshed, "token_rejected",
+      ));
+    };
+  }
+
+  private sendAuthorized(tokens: OAuthTokens, input: string | URL, init?: RequestInit): Promise<Response> {
+    if (new URL(input).href !== ROBINHOOD_MCP_URL) {
+      throw new Error("Unexpected Robinhood MCP destination.");
+    }
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `Bearer ${tokens.access_token}`);
+    return this.guardedFetch(input, { ...init, headers });
+  }
+
+  private async connect(actorId: string, fetchFn: FetchLike, signal?: AbortSignal): Promise<RobinhoodRunSession> {
+    const transport = new StreamableHTTPClientTransport(this.serverUrl, {
+      requestInit: { headers: { "User-Agent": "project-trishula/0.1" } },
+      fetch: fetchFn,
+    });
+    const client = new Client(
+      { name: "project-trishula", version: "0.1.0" },
+      { capabilities: {} },
+    );
+
+    try {
+      if (signal?.aborted) {
+        throw new Error("Robinhood MCP run session setup was aborted.");
+      }
+      // SAFETY: StreamableHTTPClientTransport implements the MCP Transport interface; exactOptionalPropertyTypes requires narrowing here.
+      await client.connect(transport as never);
+      const discoveredTools: McpDiscoveredTool[] = [];
+      const allowedNames = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const listed = await client.listTools(
+          cursor ? { cursor } : undefined,
+          signal ? { signal, timeout: 20_000 } : { timeout: 20_000 },
+        );
+        for (const tool of listed.tools) {
+          if (!isReadOnlyRobinhoodTool(tool) || allowedNames.has(tool.name)) continue;
+          allowedNames.add(tool.name);
+          discoveredTools.push({
+            name: tool.name,
+            description: tool.description?.trim() || `Read data using Robinhood MCP tool ${tool.name}.`,
+            inputSchema: normalizedToolSchema(tool.inputSchema),
+          });
+        }
+        cursor = listed.nextCursor;
+        if (cursor) {
+          if (cursors.has(cursor) || cursors.size >= 20) throw new Error("Invalid MCP tool pagination.");
+          cursors.add(cursor);
+        }
+      } while (cursor);
+      if (!discoveredTools.length) throw new Error("Robinhood MCP exposed no approved read tools.");
+
+      let closed = false;
+      const session: RobinhoodRunSession = {
+        actorId,
+        tools: discoveredTools,
+        callTool: async (name, args, callSignal) => {
+          if (closed) throw new Error("Robinhood MCP run session is closed.");
+          if (!allowedNames.has(name)) {
+            throw new Error(`Robinhood MCP tool ${name} is not in the read-only run allowlist.`);
+          }
+          const result = await client.callTool(
+            { name, arguments: args },
+            undefined,
+            callSignal ? { signal: callSignal, timeout: 30_000 } : { timeout: 30_000 },
+          );
+          // SAFETY: The MCP SDK has validated the response envelope.
+          return normalizedToolData(result as McpToolResult);
+        },
+        close: async () => {
+          if (closed) return;
+          closed = true;
+          await client.close().catch(() => undefined);
+          await transport.close().catch(() => undefined);
+        },
+      };
+      return session;
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      await transport.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async callTool(
     actorId: string,
     name: ApplicationMcpTool,
     args: ApplicationToolArguments,
     signal?: AbortSignal,
   ): Promise<CanonicalJsonValue> {
-    return this.serialized(async () => {
-      safeActorId(actorId);
-      if (!APPLICATION_MCP_TOOLS.includes(name)) {
-        throw new Error("MCP tool is not in the application allowlist.");
-      }
-      const record = await this.options.store.read(actorId);
-      if (!record?.tokens) throw new Error("Robinhood connection is not authorized.");
-      return this.withClient(actorId, async (client) => {
-        const listed = await client.listTools();
-        if (!listed.tools.some((tool) => tool.name === name)) {
-          throw new Error(`Robinhood MCP tool ${name} is unavailable.`);
-        }
-        const result = await client.callTool(
-          { name, arguments: args },
-          undefined,
-          signal ? { signal, timeout: 30_000 } : { timeout: 30_000 },
-        );
-        // SAFETY: The MCP SDK has validated the response envelope; this adapter accepts only structured JSON or text content.
-        return normalizedToolData(result as McpToolResult);
+    if (!APPLICATION_MCP_TOOLS.includes(name)) {
+      throw new Error("MCP tool is not in the application allowlist.");
+    }
+    const result = await this.openRunSession(actorId, signal);
+    if (result.status !== "connected") throw new Error("Robinhood connection is not authorized.");
+    try {
+      return await result.session.callTool(name, jsonRecordSchema.parse(args), signal);
+    } finally {
+      await result.session.close();
+    }
+  }
+
+  private async ensureFreshTokensUnlocked(
+    actorId: string,
+    provided?: StoredRobinhoodConnection,
+    rejectedToken?: string,
+  ): Promise<OAuthTokens> {
+    safeActorId(actorId);
+    const record = provided ?? await this.options.store.read(actorId);
+    const tokens = record?.tokens;
+    if (!tokens) throw new RobinhoodReauthRequiredError("not_connected", "Robinhood is not authorized.");
+    if (tokens.issuer !== undefined && tokens.issuer !== ROBINHOOD_MCP_ISSUER) {
+      return this.requireReauth(record, tokens, "issuer_mismatch");
+    }
+    const now = this.now();
+    const expiresAt = record.tokenExpiresAt;
+    const lifetimeMs = (tokens.expires_in ?? 3_600) * 1_000;
+    const skew = Math.min(TOKEN_REFRESH_SKEW_MS, lifetimeMs / 10);
+    if (rejectedToken !== undefined ? rejectedToken !== tokens.access_token
+      : expiresAt === undefined || expiresAt - skew > now) {
+      return tokens;
+    }
+    if (!tokens.refresh_token) {
+      if (!rejectedToken && expiresAt !== undefined && expiresAt > now) return tokens;
+      return this.requireReauth(record, tokens, "token_expired");
+    }
+    const clientInformation = this.options.clientId
+      ? { client_id: this.options.clientId }
+      : record.clientInformation;
+    if (!clientInformation) return this.requireReauth(record, tokens, "client_registration_missing");
+    try {
+      const refreshed = await refreshAuthorization(this.serverUrl, {
+        metadata: {
+          issuer: ROBINHOOD_MCP_ISSUER,
+          authorization_endpoint: ROBINHOOD_AUTHORIZATION_URL,
+          token_endpoint: ROBINHOOD_OAUTH_TOKEN_URL,
+          response_types_supported: ["code"],
+          token_endpoint_auth_methods_supported: ["none"],
+        },
+        clientInformation,
+        refreshToken: tokens.refresh_token,
+        resource: this.serverUrl,
+        fetchFn: this.guardedFetch,
       });
+      const updated = await this.options.store.update(actorId, (current) => {
+        if (!current?.tokens || current.connectionId !== record.connectionId) {
+          throw new Error("Robinhood connection changed during refresh.");
+        }
+        if (current.tokens.refresh_token !== tokens.refresh_token) return current;
+        return withTokens(current, refreshed, this.now());
+      });
+      if (!updated.tokens) throw new Error("Robinhood refresh did not persist.");
+      return updated.tokens;
+    } catch (error) {
+      if (error instanceof OAuthError && [
+        "invalid_grant", "invalid_client", "invalid_token", "unauthorized_client",
+      ].includes(error.errorCode)) {
+        return this.requireReauth(record, tokens, "token_refresh_failed");
+      }
+      throw error;
+    }
+  }
+
+  private async requireReauth(
+    record: StoredRobinhoodConnection,
+    rejected: OAuthTokens,
+    reason: string,
+  ): Promise<never> {
+    const cleared = await this.options.store.update(record.actorId, (current) => {
+      if (!current?.tokens || current.connectionId !== record.connectionId
+        || current.tokens.access_token !== rejected.access_token
+        || current.tokens.refresh_token !== rejected.refresh_token) {
+        throw new Error("Robinhood credentials changed during authorization.");
+      }
+      return {
+        ...current,
+        tokens: undefined,
+        tokenObtainedAt: undefined,
+        tokenExpiresAt: undefined,
+        grantedScopes: [],
+        reauthReason: reason,
+        reauthPending: true,
+        updatedAt: this.now(),
+      };
     });
+    await this.notifyReauth(cleared);
+    throw new RobinhoodReauthRequiredError(reason, "Reconnect Robinhood in the app.");
+  }
+
+  private async notifyReauth(record: StoredRobinhoodConnection): Promise<void> {
+    if (!record.reauthReason || !this.options.onReauthRequired) return;
+    try {
+      await this.options.onReauthRequired(record.actorId, record.reauthReason);
+      await this.options.store.update(record.actorId, (current) => {
+        const value = requiredConnection(current);
+        return value.connectionId === record.connectionId ? { ...value, reauthPending: false } : value;
+      });
+    } catch {
+      // The encrypted pending flag lets the next run retry a failed notification.
+    }
   }
 
   private async startUnlocked(actorId: string): Promise<RobinhoodConnectionStatus> {
     safeActorId(actorId);
     const existing = await this.options.store.read(actorId);
-    if (existing?.tokens) return this.statusFrom(existing);
+    if (existing?.tokens) {
+      try {
+        await this.verifyTools(existing);
+        return this.statusFrom(existing);
+      } catch (error) {
+        if (!(error instanceof RobinhoodReauthRequiredError)) throw error;
+      }
+    }
+    const state = randomBytes(24).toString("base64url");
     const createdAt = this.now();
     await this.options.store.update(actorId, (current) => ({
       ...(current ?? defaultConnection(actorId)),
+      reauthReason: undefined,
+      reauthPending: undefined,
       oauthTransaction: {
-        state: randomBytes(24).toString("base64url"),
+        state,
         expectedIssuer: ROBINHOOD_MCP_ISSUER,
         expectedResource: this.serverUrl.toString(),
         expectedRedirectUri: this.options.redirectUri,
@@ -431,21 +861,19 @@ export class RobinhoodMcpClient {
       },
       updatedAt: createdAt,
     }));
-    const provider = this.provider(actorId);
-    const authOptions: AuthStartOptions = { serverUrl: this.serverUrl };
-    if (this.options.fetchFn) authOptions.fetchFn = this.options.fetchFn;
+    const provider = this.provider(actorId, state);
+    const authOptions: AuthStartOptions = {
+      serverUrl: this.serverUrl,
+      fetchFn: this.guardedFetch,
+    };
     try {
       await this.authorize(provider, authOptions);
       const record = await this.options.store.read(actorId);
-      if (record?.tokens) {
-        const connected = await this.clearTransaction(actorId, false);
-        return this.statusFrom(connected);
-      }
       const authorizationUrl = record?.oauthTransaction?.authorizationUrl;
       if (!authorizationUrl) throw new Error("Robinhood OAuth did not return an authorization URL.");
       return { status: "authorization_required", authorizationUrl };
     } catch (error) {
-      await this.clearTransaction(actorId, false).catch(() => undefined);
+      await this.clearTransaction(actorId, state).catch(() => undefined);
       throw error;
     }
   }
@@ -487,108 +915,77 @@ export class RobinhoodMcpClient {
     });
     if (terminalTransactionError) throw terminalTransactionError;
 
-    const provider = this.provider(actorId);
+    const provider = this.provider(actorId, state);
     const authOptions: AuthCompleteOptions = {
       serverUrl: this.serverUrl,
       authorizationCode: code,
+      fetchFn: this.guardedFetch,
     };
-    if (this.options.fetchFn) authOptions.fetchFn = this.options.fetchFn;
     try {
       await this.authorize(provider, authOptions);
-      const connected = await this.options.store.update(actorId, (current) => {
-        if (!current?.tokens) throw new Error("Robinhood OAuth did not return tokens.");
-        return {
-          ...current,
-          oauthTransaction: undefined,
-          label: current.label ?? "Robinhood",
-          updatedAt: this.now(),
-        };
-      });
-      try {
-        if (this.options.verifyConnection) await this.options.verifyConnection(actorId);
-        else await this.verifyTools(actorId);
-      } catch (error) {
-        await this.clearTransaction(actorId, true);
-        throw error;
-      }
-      return this.statusFrom(connected);
     } catch (error) {
-      await this.clearTransaction(actorId, true).catch(() => undefined);
+      await this.clearTransaction(actorId, state).catch(() => undefined);
       throw error;
     }
+    const connected = requiredConnection(await this.options.store.read(actorId));
+    await this.verifyTools(connected);
+    return this.statusFrom(connected);
   }
 
-  private provider(actorId: string): ActorOAuthProvider {
+  private provider(actorId: string, state: string): ActorOAuthProvider {
     return new ActorOAuthProvider(
       actorId,
       this.options.store,
       this.options.redirectUri,
       this.options.clientId,
       this.now,
+      state,
     );
   }
 
-  private clearTransaction(
-    actorId: string,
-    clearTokens: boolean,
-  ): Promise<StoredRobinhoodConnection> {
+  private clearTransaction(actorId: string, state: string): Promise<StoredRobinhoodConnection> {
     return this.options.store.update(actorId, (current) => {
-      const next = current ?? defaultConnection(actorId);
-      next.oauthTransaction = undefined;
-      if (clearTokens) {
-        next.tokens = undefined;
-        next.grantedScopes = [];
-      }
-      next.updatedAt = this.now();
-      return next;
+      const next = requiredConnection(current);
+      if (next.oauthTransaction?.state !== state) return next;
+      return { ...next, oauthTransaction: undefined, updatedAt: this.now() };
     });
   }
 
-  private serialized<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.operationTail.then(operation, operation);
-    this.operationTail = result.then(
+  private serialized<T>(actorId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.actorLocks.get(actorId) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(
       () => undefined,
       () => undefined,
     );
+    this.actorLocks.set(actorId, tail);
+    void tail.finally(() => {
+      if (this.actorLocks.get(actorId) === tail) {
+        this.actorLocks.delete(actorId);
+      }
+    });
     return result;
   }
 
-  private async verifyTools(actorId: string): Promise<void> {
-    await this.withClient(actorId, async (client) => {
-      const listed = await client.listTools();
-      if (!listed.tools.some((tool) => isApplicationMcpTool(tool.name))) {
-        throw new Error("Robinhood MCP did not expose an approved application tool.");
-      }
+  private async verifyTools(record: StoredRobinhoodConnection): Promise<void> {
+    if (!record.tokens) throw new Error("Robinhood OAuth did not return tokens.");
+    if (this.options.verifyConnection) return this.options.verifyConnection(record.actorId);
+    const tokens = await this.ensureFreshTokensUnlocked(record.actorId, record);
+    const session = await this.connect(record.actorId, async (input, init) => {
+      const response = await this.sendAuthorized(tokens, input, init);
+      if (response.status !== 401) return response;
+      await response.body?.cancel();
+      return this.requireReauth(record, tokens, "token_rejected");
     });
-  }
-
-  private async withClient<T>(
-    actorId: string,
-    operation: (client: Client) => Promise<T>,
-  ): Promise<T> {
-    const provider = this.provider(actorId);
-    const transportOptions: TransportOptions = {
-      authProvider: provider,
-      requestInit: { headers: { "User-Agent": "phone-trading-poc/0.1" } },
-    };
-    if (this.options.fetchFn) transportOptions.fetch = this.options.fetchFn;
-    const transport = new StreamableHTTPClientTransport(this.serverUrl, transportOptions);
-    const client = new Client(
-      { name: "phone-trading-poc", version: "0.1.0" },
-      { capabilities: {} },
-    );
-    try {
-      // SAFETY: StreamableHTTPClientTransport implements the MCP Transport interface; the SDK declaration has an exact-optional mismatch under this TypeScript version.
-      await client.connect(transport as never);
-      return await operation(client);
-    } finally {
-      await client.close().catch(() => undefined);
-      await transport.close().catch(() => undefined);
-    }
+    await session.close();
   }
 
   private statusFrom(record: StoredRobinhoodConnection): RobinhoodConnectionStatus {
+    if (record.reauthReason) return { status: "reauth_required", errorCode: record.reauthReason };
     if (!record.tokens) {
+      if (!record.oauthTransaction || record.oauthTransaction.expiresAt <= this.now()) {
+        return { status: "disconnected" };
+      }
       const authorizationUrl = record.oauthTransaction?.authorizationUrl;
       return authorizationUrl
         ? { status: "authorization_required", authorizationUrl }
@@ -601,8 +998,4 @@ export class RobinhoodMcpClient {
     if (record.label) status.label = record.label;
     return status;
   }
-}
-
-function isApplicationMcpTool(name: string): name is ApplicationMcpTool {
-  return APPLICATION_MCP_TOOLS.some((candidate) => candidate === name);
 }

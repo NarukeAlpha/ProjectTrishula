@@ -49,6 +49,32 @@ describe("trading broker boundary", () => {
     ).toEqual([{ capturedAt, price: 250, symbol: "AAPL" }]);
   });
 
+  it("only attaches simulated reads to explicitly connected mock users", async () => {
+    const broker = new TradingBrokerService(loadConfig(base));
+    await broker.startConnection("actor_a");
+    expect(await broker.openRunSession("actor_b")).toEqual({ status: "disconnected" });
+    const connected = await broker.openRunSession("actor_a");
+    if (connected.status !== "connected") throw new Error("Expected a mock connection.");
+    expect(await connected.session.callTool("get_equity_quotes", { symbol: "MSFT" })).toMatchObject({
+      simulated: true,
+      data: [{ symbol: "MSFT" }],
+    });
+    await expect(connected.session.callTool("submit_order", {})).rejects.toThrow(/unavailable/);
+    await connected.session.close();
+    await broker.disconnect("actor_a");
+    expect(await broker.openRunSession("actor_a")).toEqual({ status: "disconnected" });
+  });
+
+  it("keeps proposals for distinct actors that share an ID prefix", async () => {
+    const broker = new TradingBrokerService(loadConfig(base), {
+      fetchFn: async () => new Response(null, { status: 202 }),
+    });
+    const proposal = await broker.proposeOrder(order("tenant:actor"));
+    await broker.disconnect("tenant");
+    expect(await broker.executeOrder("tenant:actor", proposal.proposalId, proposal.fingerprint))
+      .toMatchObject({ status: "submitted" });
+  });
+
   it("requires the reviewed actor-bound proposal before mock submission", async () => {
     let recordedProposal: unknown;
     const config = loadConfig(base);
@@ -86,5 +112,21 @@ describe("trading broker boundary", () => {
     const broker = new TradingBrokerService(loadConfig({ ...base, BOUND_ACTOR_ID: "actor_a" }));
     await expect(broker.refreshPortfolio("actor_b")).rejects.toThrow(/runtime/);
     await expect(broker.proposeOrder(order("actor_b"))).rejects.toThrow(/runtime/);
+  });
+
+  it("looks up the interactive user's vault when a shared Pi also has a dedicated worker owner", async () => {
+    const broker = new TradingBrokerService(loadConfig({
+      ...base,
+      BROKER_MODE: "robinhood",
+      PI_CREDENTIAL_ENCRYPTION_KEY: "test-encryption-secret-at-least-32-characters",
+      BOUND_ACTOR_ID: "actor_a",
+      MULTI_ACTOR_ENABLED: "true",
+    }), {
+      fetchFn: async (_input, init) => {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ actorId: "actor_b" });
+        return Response.json({ schemaVersion: 1, credential: null, revision: 0 });
+      },
+    });
+    await expect(broker.openRunSession("actor_b")).resolves.toEqual({ status: "disconnected" });
   });
 });

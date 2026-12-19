@@ -62,6 +62,11 @@ export async function executionServiceName(actorId: string): Promise<string> {
 }
 
 export async function executionUrl(actorId: string, path: string): Promise<string> {
+  const executionBaseUrl = process.env.EXECUTION_BASE_URL?.trim();
+  if (executionBaseUrl) {
+    requireActorId(actorId);
+    return `${normalizeBaseUrl(executionBaseUrl, "EXECUTION_BASE_URL")}${requirePath(path)}`;
+  }
   const suffix = requiredEnvironment("EXECUTION_PRIVATE_DOMAIN_SUFFIX")
     .replace(/^\.+/, "")
     .replace(/\/$/, "");
@@ -72,24 +77,19 @@ export async function executionUrl(actorId: string, path: string): Promise<strin
 }
 
 export async function journalExecutionUrl(ownerId: string, path: string): Promise<string> {
-  const normalizedPath = requirePath(path);
+  requireActorId(ownerId);
   const journalBaseUrl = process.env.JOURNAL_AGENT_BASE_URL?.trim();
   if (journalBaseUrl) {
-    return `${normalizeBaseUrl(journalBaseUrl, "JOURNAL_AGENT_BASE_URL")}${normalizedPath}`;
-  }
-  const executionBaseUrl = process.env.EXECUTION_BASE_URL?.trim();
-  if (executionBaseUrl) {
-    return `${normalizeBaseUrl(executionBaseUrl, "EXECUTION_BASE_URL")}${normalizedPath}`;
+    return `${normalizeBaseUrl(journalBaseUrl, "JOURNAL_AGENT_BASE_URL")}${requirePath(path)}`;
   }
   const routedOwnerId = process.env.MARKET_RESEARCH_OWNER_ID?.trim() || ownerId;
-  return executionUrl(routedOwnerId, normalizedPath);
+  return executionUrl(routedOwnerId, path);
 }
 
 async function postExecutionJson<TBody>(
   url: string,
   body: TBody,
   options: ExecutionRequestOptions,
-  rejectRedirects = false,
 ): Promise<Response> {
   const request: RequestInit = {
     method: "POST",
@@ -98,13 +98,9 @@ async function postExecutionJson<TBody>(
       "content-type": "application/json",
     },
     body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(requireTimeoutMs(options.timeoutMs ?? 30_000)),
   };
-  if (rejectRedirects) {
-    request.redirect = "error";
-  }
-  if (options.timeoutMs !== undefined) {
-    request.signal = AbortSignal.timeout(requireTimeoutMs(options.timeoutMs));
-  }
   return fetch(url, request);
 }
 
@@ -123,5 +119,5 @@ export async function journalExecutionRequest<TBody>(
   body: TBody,
   options: ExecutionRequestOptions = {},
 ): Promise<Response> {
-  return postExecutionJson(await journalExecutionUrl(ownerId, path), body, options, true);
+  return postExecutionJson(await journalExecutionUrl(ownerId, path), body, options);
 }

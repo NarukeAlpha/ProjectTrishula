@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { z } from "zod";
 import { internal } from "./_generated/api.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import {
   action,
   internalMutation,
@@ -22,12 +23,14 @@ import {
 import { executionRequest } from "./lib/execution.js";
 import {
   ROBINHOOD_OAUTH_TRANSACTION_TTL_MS,
+  parseRobinhoodCallbackInput,
   requireRobinhoodAuthorizationUrl,
-  requireRobinhoodOAuthState,
+  robinhoodAuthorizationParameters,
 } from "./lib/robinhood_oauth.js";
 import { assertProposalApprovable } from "./lib/trade_approval.js";
+import { brokerConnectionStatusValidator } from "./schema.js";
 
-type BrokerConnectionStatus = "disconnected" | "connecting" | "connected" | "error";
+type BrokerConnectionStatus = Doc<"brokerConnections">["status"];
 type TradeProposalStatus =
   | "awaiting_confirmation"
   | "approved"
@@ -40,26 +43,15 @@ type TradeProposalStatus =
 interface ConnectionStatusArguments {
   ownerId: string;
   status: BrokerConnectionStatus;
-  label?: string;
-  grantedScopes?: string[];
-  errorCode?: string;
-}
-
-interface BrokerConnectionPatch {
-  status: BrokerConnectionStatus;
   label?: string | undefined;
-  grantedScopes: string[];
+  grantedScopes?: string[] | undefined;
   errorCode?: string | undefined;
-  lastVerifiedAt?: number;
-  updatedAt: number;
 }
 
-interface BrokerConnectionInsert extends ConnectionStatusArguments {
-  provider: "robinhood";
+interface ConnectedStatus {
+  status: "connected";
+  label?: string;
   grantedScopes: string[];
-  createdAt: number;
-  updatedAt: number;
-  lastVerifiedAt?: number;
 }
 
 interface PortfolioPosition {
@@ -139,12 +131,8 @@ interface CredentialVaultAuditInput {
   algorithm?: "A256GCM";
 }
 
-interface BrokerOAuthTransaction {
-  ownerId: string;
-  expiresAt: number;
-}
-
 const provider = "robinhood" as const;
+const connectionRetryDelaysMs = [1_000, 2_000, 4_000, 8_000];
 const pendingStatuses: ReadonlySet<TradeProposalStatus> = new Set([
   "awaiting_confirmation",
   "approved",
@@ -167,6 +155,10 @@ const connectionResponseSchema = z.discriminatedUnion("status", [
     status: z.literal("connected"),
     label: z.string().trim().min(1).optional(),
     grantedScopes: z.array(z.string()).default([]),
+  }).transform(({ status, label, grantedScopes }) => {
+    const result: ConnectedStatus = { status, grantedScopes };
+    if (label !== undefined) result.label = label;
+    return result;
   }),
   z.object({ status: z.literal("disconnected") }),
 ]);
@@ -227,9 +219,29 @@ async function parsedResponse<T>(
   return parsed.data;
 }
 
-function authorizationState(authorizationUrl: string): string {
-  const url = new URL(requireRobinhoodAuthorizationUrl(authorizationUrl));
-  return requireRobinhoodOAuthState(url.searchParams.get("state") ?? "");
+async function connectionRequest(
+  actorId: string,
+  operation: "start" | "complete" | "disconnect",
+  callback?: { code: string; state: string },
+) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await executionRequest(actorId, `/connections/robinhood/${operation}`, {
+        actorId,
+        ...callback,
+      });
+    } catch (error) {
+      // A sleeping Pi may refuse TCP connections until its listener starts.
+      // A timeout or a failed HTTP response might follow delivery. Never replay those.
+      const delay = connectionRetryDelaysMs[attempt];
+      if (delay === undefined || !(error instanceof Error)) throw error;
+      const cause = error.cause;
+      const refused = /connection refused|ECONNREFUSED/i.test(error.message) ||
+        (cause instanceof Error && "code" in cause && cause.code === "ECONNREFUSED");
+      if (!refused) throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    }
+  }
 }
 
 async function writeCredentialVaultAudit(
@@ -279,14 +291,18 @@ export const getDashboard = query({
         .order("desc")
         .take(20),
     ]);
+    // Transactions created before scheduled expiry was introduced may still
+    // have an old "connecting" status. Never offer an expired link for reuse.
+    const expired = connection?.status === "connecting" &&
+      connection.updatedAt + ROBINHOOD_OAUTH_TRANSACTION_TTL_MS <= Date.now();
     return {
       connection: connection
         ? {
-            status: connection.status,
+            status: expired ? "error" as const : connection.status,
             label: connection.label,
             grantedScopes: connection.grantedScopes,
             lastVerifiedAt: connection.lastVerifiedAt,
-            errorCode: connection.errorCode,
+            errorCode: expired ? "authorization_expired" : connection.errorCode,
             updatedAt: connection.updatedAt,
           }
         : null,
@@ -316,28 +332,50 @@ function requireBrokerOAuthStateHash(value: string): string {
   return value;
 }
 
-export const createBrokerOAuthTransaction = internalMutation({
-  args: {
-    ownerId: v.string(),
-    stateHash: v.string(),
-  },
-  handler: async (ctx, args) => {
-    requireCredentialVaultOwnerId(args.ownerId);
-    const stateHash = requireBrokerOAuthStateHash(args.stateHash);
-    const previous = await ctx.db
-      .query("brokerOAuthTransactions")
-      .withIndex("by_owner_provider", (index) =>
-        index.eq("ownerId", args.ownerId).eq("provider", provider),
-      )
-      .collect();
-    for (const transaction of previous) await ctx.db.delete(transaction._id);
+function pendingAuthorization(ctx: MutationCtx, ownerId: string) {
+  return ctx.db
+    .query("brokerOAuthTransactions")
+    .withIndex("by_owner_provider", (index) =>
+      index.eq("ownerId", ownerId).eq("provider", provider),
+    )
+    .unique();
+}
+
+export const beginBrokerOAuthTransaction = internalMutation({
+  args: { ownerId: v.string() },
+  handler: async (ctx, { ownerId }): Promise<Id<"brokerOAuthTransactions">> => {
+    requireCredentialVaultOwnerId(ownerId);
+    const previous = await pendingAuthorization(ctx, ownerId);
+    if (previous) await ctx.db.delete(previous._id);
+    await writeConnectionStatus(ctx, { ownerId, status: "connecting" });
     const now = Date.now();
-    return ctx.db.insert("brokerOAuthTransactions", {
-      ownerId: args.ownerId,
+    const transactionId = await ctx.db.insert("brokerOAuthTransactions", {
+      ownerId,
       provider,
-      stateHash,
       expiresAt: now + ROBINHOOD_OAUTH_TRANSACTION_TTL_MS,
       createdAt: now,
+    });
+    // Allow an exchange started just before expiry to finish its bounded request.
+    await ctx.scheduler.runAfter(
+      ROBINHOOD_OAUTH_TRANSACTION_TTL_MS + 60_000,
+      internal.trading.setConnectionStatus,
+      { ownerId, transactionId, status: "error", errorCode: "authorization_expired" },
+    );
+    return transactionId;
+  },
+});
+
+export const bindBrokerOAuthTransaction = internalMutation({
+  args: {
+    transactionId: v.id("brokerOAuthTransactions"),
+    stateHash: v.string(),
+    redirectUri: v.string(),
+  },
+  handler: async (ctx, args) => {
+    if (!await ctx.db.get(args.transactionId)) throw new Error("Robinhood connection superseded.");
+    await ctx.db.patch(args.transactionId, {
+      stateHash: requireBrokerOAuthStateHash(args.stateHash),
+      redirectUri: args.redirectUri,
     });
   },
 });
@@ -345,20 +383,35 @@ export const createBrokerOAuthTransaction = internalMutation({
 export const consumeBrokerOAuthTransaction = internalMutation({
   args: {
     stateHash: v.string(),
+    expectedOwnerId: v.string(),
+    redirectUri: v.string(),
   },
-  handler: async (ctx, args): Promise<BrokerOAuthTransaction | null> => {
+  handler: async (ctx, args) => {
     const stateHash = requireBrokerOAuthStateHash(args.stateHash);
+    requireCredentialVaultOwnerId(args.expectedOwnerId);
     const transaction = await ctx.db
       .query("brokerOAuthTransactions")
       .withIndex("by_stateHash", (index) => index.eq("stateHash", stateHash))
       .unique();
-    if (!transaction) return null;
-    await ctx.db.delete(transaction._id);
-    if (transaction.expiresAt <= Date.now()) return null;
-    return {
-      ownerId: transaction.ownerId,
-      expiresAt: transaction.expiresAt,
-    };
+    if (
+      !transaction ||
+      transaction.ownerId !== args.expectedOwnerId ||
+      transaction.redirectUri !== args.redirectUri
+    ) {
+      return null;
+    }
+    if (transaction.expiresAt <= Date.now()) {
+      await ctx.db.delete(transaction._id);
+      await writeConnectionStatus(ctx, {
+        ownerId: transaction.ownerId,
+        status: "error",
+        errorCode: "authorization_expired",
+      });
+      return null;
+    }
+    // Consume the state once, retaining the ID to fence delayed Pi replies.
+    await ctx.db.patch(transaction._id, { stateHash: undefined });
+    return transaction._id;
   },
 });
 
@@ -517,51 +570,47 @@ export const deleteCredentialVault = internalMutation({
   },
 });
 
+async function writeConnectionStatus(ctx: MutationCtx, args: ConnectionStatusArguments) {
+  const existing = await ctx.db
+    .query("brokerConnections")
+    .withIndex("by_owner_provider", (index) =>
+      index.eq("ownerId", args.ownerId).eq("provider", provider),
+    )
+    .unique();
+  const now = Date.now();
+  const connected = args.status === "connected";
+  const label = connected ? args.label ?? existing?.label : undefined;
+  const fields: Omit<Doc<"brokerConnections">, "_id" | "_creationTime"> = {
+    ownerId: args.ownerId,
+    provider,
+    status: args.status,
+    grantedScopes: connected ? args.grantedScopes ?? existing?.grantedScopes ?? [] : [],
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  if (label !== undefined) fields.label = label;
+  if (args.errorCode !== undefined) fields.errorCode = args.errorCode;
+  if (connected) fields.lastVerifiedAt = now;
+  if (existing) await ctx.db.replace(existing._id, fields);
+  else await ctx.db.insert("brokerConnections", fields);
+}
+
 export const setConnectionStatus = internalMutation({
   args: {
     ownerId: v.string(),
-    status: v.union(
-      v.literal("disconnected"),
-      v.literal("connecting"),
-      v.literal("connected"),
-      v.literal("error"),
-    ),
+    status: brokerConnectionStatusValidator,
+    transactionId: v.optional(v.id("brokerOAuthTransactions")),
     label: v.optional(v.string()),
     grantedScopes: v.optional(v.array(v.string())),
     errorCode: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query("brokerConnections")
-      .withIndex("by_owner_provider", (index) =>
-        index.eq("ownerId", args.ownerId).eq("provider", provider),
-      )
-      .unique();
-    const now = Date.now();
-    const patch: BrokerConnectionPatch = {
-      status: args.status,
-      label: args.label,
-      grantedScopes: args.grantedScopes ?? existing?.grantedScopes ?? [],
-      errorCode: args.errorCode,
-      updatedAt: now,
-    };
-    if (args.status === "connected") patch.lastVerifiedAt = now;
-    if (existing) {
-      await ctx.db.patch(existing._id, patch);
-      return existing._id;
-    }
-    const insert: BrokerConnectionInsert = {
-      ownerId: args.ownerId,
-      provider,
-      status: args.status,
-      grantedScopes: args.grantedScopes ?? [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    if (args.label !== undefined) insert.label = args.label;
-    if (args.errorCode !== undefined) insert.errorCode = args.errorCode;
-    if (args.status === "connected") insert.lastVerifiedAt = now;
-    return ctx.db.insert("brokerConnections", insert);
+    const transaction = await pendingAuthorization(ctx, args.ownerId);
+    if (args.transactionId && transaction?._id !== args.transactionId) return false;
+    if (transaction && !args.transactionId && args.status !== "disconnected") return false;
+    if (transaction) await ctx.db.delete(transaction._id);
+    await writeConnectionStatus(ctx, args);
+    return true;
   },
 });
 
@@ -569,43 +618,99 @@ export const startRobinhoodConnection = action({
   args: {},
   handler: async (ctx) => {
     const actor = actorFromIdentity(await ctx.auth.getUserIdentity());
-    await ctx.runMutation(internal.trading.setConnectionStatus, {
+    const transactionId = await ctx.runMutation(internal.trading.beginBrokerOAuthTransaction, {
       ownerId: actor.id,
-      status: "connecting",
     });
     try {
-      const response = await executionRequest(actor.id, "/connections/robinhood/start", {
-        actorId: actor.id,
-      });
+      const response = await connectionRequest(actor.id, "start");
       const result = await parsedResponse(
         response,
         connectionResponseSchema,
         "Robinhood authorization could not start.",
       );
       if (result.status === "authorization_required") {
-        const authorizationUrl = requireRobinhoodAuthorizationUrl(result.authorizationUrl);
-        const state = authorizationState(authorizationUrl);
-        await ctx.runMutation(internal.trading.createBrokerOAuthTransaction, {
-          ownerId: actor.id,
+        const { state, redirectUri } = robinhoodAuthorizationParameters(result.authorizationUrl);
+        await ctx.runMutation(internal.trading.bindBrokerOAuthTransaction, {
+          transactionId,
           stateHash: await sha256Hex(state),
+          redirectUri,
         });
-        return { status: result.status, authorizationUrl };
+        return result;
       }
-      if (result.status === "connected") {
-        const connectionArgs: ConnectionStatusArguments = {
-          ownerId: actor.id,
-          status: "connected",
-          grantedScopes: result.grantedScopes,
-        };
-        if (result.label !== undefined) connectionArgs.label = result.label;
-        await ctx.runMutation(internal.trading.setConnectionStatus, connectionArgs);
-      }
+      const updated = await ctx.runMutation(internal.trading.setConnectionStatus, {
+        ownerId: actor.id,
+        transactionId,
+        ...result,
+      });
+      if (!updated) throw new Error("Robinhood connection superseded.");
       return result;
     } catch (error) {
       await ctx.runMutation(internal.trading.setConnectionStatus, {
         ownerId: actor.id,
+        transactionId,
         status: "error",
         errorCode: "authorization_start_failed",
+      });
+      throw error;
+    }
+  },
+});
+
+export const completeRobinhoodConnection = action({
+  args: {
+    callbackUrl: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const actor = actorFromIdentity(await ctx.auth.getUserIdentity());
+    const parsedCallback = parseRobinhoodCallbackInput(args.callbackUrl);
+    const transactionId = await ctx.runMutation(
+      internal.trading.consumeBrokerOAuthTransaction,
+      {
+        stateHash: await sha256Hex(parsedCallback.state),
+        expectedOwnerId: actor.id,
+        redirectUri: parsedCallback.redirectUri,
+      },
+    );
+    if (!transactionId) {
+      throw new Error(
+        "This Robinhood authorization link expired or does not match your account. Start a new connection.",
+      );
+    }
+    if (parsedCallback.code === undefined) {
+      await ctx.runMutation(internal.trading.setConnectionStatus, {
+        ownerId: actor.id,
+        transactionId,
+        status: "error",
+        errorCode: "authorization_denied",
+      });
+      throw new Error("Robinhood authorization was denied or incomplete. Start again.");
+    }
+    try {
+      const response = await connectionRequest(actor.id, "complete", {
+        code: parsedCallback.code,
+        state: parsedCallback.state,
+      });
+      const result = await parsedResponse(
+        response,
+        connectionResponseSchema,
+        "Robinhood authorization could not finish.",
+      );
+      if (result.status !== "connected") {
+        throw new Error("Robinhood did not confirm the connection.");
+      }
+      const updated = await ctx.runMutation(internal.trading.setConnectionStatus, {
+        ownerId: actor.id,
+        transactionId,
+        ...result,
+      });
+      if (!updated) throw new Error("Robinhood connection superseded.");
+      return result;
+    } catch (error) {
+      await ctx.runMutation(internal.trading.setConnectionStatus, {
+        ownerId: actor.id,
+        transactionId,
+        status: "error",
+        errorCode: "authorization_callback_failed",
       });
       throw error;
     }
@@ -616,14 +721,13 @@ export const disconnectRobinhood = action({
   args: {},
   handler: async (ctx) => {
     const actor = actorFromIdentity(await ctx.auth.getUserIdentity());
-    const response = await executionRequest(actor.id, "/connections/robinhood/disconnect", {
-      actorId: actor.id,
-    });
-    await parsedResponse(
+    const response = await connectionRequest(actor.id, "disconnect");
+    const result = await parsedResponse(
       response,
       connectionResponseSchema,
       "Robinhood could not be disconnected.",
     );
+    if (result.status !== "disconnected") throw new Error("Robinhood is still connected.");
     await ctx.runMutation(internal.trading.setConnectionStatus, {
       ownerId: actor.id,
       status: "disconnected",

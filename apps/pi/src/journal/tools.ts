@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type { ImageContent, TextContent, Tool, ToolCall } from "@earendil-works/pi-ai";
 import { z } from "zod";
+import type { McpDiscoveredTool, RobinhoodRunSession } from "../broker/types.js";
+import { RobinhoodReauthRequiredError } from "../broker/mcp-client.js";
 import {
   ChartProviderError,
   MAX_CHART_HEIGHT,
@@ -266,6 +269,36 @@ export const journalTools: Tool[] = [
   },
 ];
 
+export const ROBINHOOD_JOURNAL_TOOL_PREFIX = "robinhood_";
+
+const builtinJournalToolNames = new Set(journalTools.map((tool) => tool.name));
+const robinhoodToolArgsSchema = z.record(z.string(), z.json());
+
+export interface BuiltJournalBrokerTools {
+  tools: Tool[];
+  brokerTools: Map<string, McpDiscoveredTool>;
+}
+
+export function buildJournalToolsWithBroker(
+  discoveredBrokerTools: readonly McpDiscoveredTool[],
+): BuiltJournalBrokerTools {
+  const tools: Tool[] = [...journalTools];
+  const brokerTools = new Map<string, McpDiscoveredTool>();
+  for (const discovered of discoveredBrokerTools) {
+    const exposedName = `${ROBINHOOD_JOURNAL_TOOL_PREFIX}${discovered.name}`;
+    if (builtinJournalToolNames.has(exposedName) || brokerTools.has(exposedName)) {
+      continue;
+    }
+    brokerTools.set(exposedName, discovered);
+    tools.push({
+      name: exposedName,
+      description: `${discovered.description} (Read-only Robinhood MCP tool.)`,
+      parameters: Type.Unsafe(discovered.inputSchema),
+    });
+  }
+  return { tools, brokerTools };
+}
+
 interface CompactChartMetadata {
   imageKey: string;
   mimeType: string;
@@ -281,6 +314,8 @@ export interface JournalToolExecutionContext {
   settings: JournalSettings;
   convex: JournalConvexClient;
   chartProvider: ChartProvider;
+  brokerSession?: RobinhoodRunSession;
+  brokerTools?: ReadonlyMap<string, McpDiscoveredTool>;
   signal: AbortSignal;
 }
 
@@ -404,6 +439,10 @@ export function describeToolStart(toolCall: ToolCall): string {
       return title ? `Saving lesson: ${title.slice(0, 60)}…` : "Saving lesson…";
     }
     default:
+      if (toolCall.name.startsWith(ROBINHOOD_JOURNAL_TOOL_PREFIX)) {
+        const rawName = toolCall.name.slice(ROBINHOOD_JOURNAL_TOOL_PREFIX.length);
+        return `Reading Robinhood (${rawName})…`;
+      }
       return `Running ${toolCall.name}…`;
   }
 }
@@ -667,12 +706,40 @@ export async function executeJournalTool(
         );
       }
 
-      default:
+      default: {
+        const brokerTool = context.brokerTools?.get(toolCall.name);
+        if (brokerTool) {
+          if (!context.brokerSession) {
+            return textResult(
+              "Robinhood MCP session is unavailable for this run.",
+              `${toolCall.name} unavailable`,
+              true,
+            );
+          }
+          const parsedArgs = robinhoodToolArgsSchema.safeParse(toolCall.arguments ?? {});
+          if (!parsedArgs.success || !Value.Check(Type.Unsafe(brokerTool.inputSchema), parsedArgs.data)) {
+            return textResult(
+              `Invalid ${toolCall.name} arguments. Check the tool schema.`,
+              `${toolCall.name} validation failed`,
+              true,
+            );
+          }
+          const result = await context.brokerSession.callTool(
+            brokerTool.name,
+            parsedArgs.data,
+            context.signal,
+          );
+          return textResult(
+            JSON.stringify(result),
+            `Read Robinhood data (${brokerTool.name})`,
+          );
+        }
         return textResult(
           `Unknown tool '${toolCall.name}'.`,
           `Unknown tool ${toolCall.name}`,
           true,
         );
+      }
     }
   } catch (error) {
     if (error instanceof JournalRunInactiveError) {
@@ -682,6 +749,12 @@ export async function executeJournalTool(
       throw context.signal.reason instanceof Error
         ? context.signal.reason
         : new Error("journal_run_aborted");
+    }
+    if (error instanceof RobinhoodReauthRequiredError) {
+      return textResult("Reconnect Robinhood in Journal Settings.", "Reconnect Robinhood", true);
+    }
+    if (context.brokerTools?.has(toolCall.name)) {
+      return textResult("The Robinhood data request failed.", "Robinhood read failed", true);
     }
     if (error instanceof ChartProviderError) {
       return textResult(

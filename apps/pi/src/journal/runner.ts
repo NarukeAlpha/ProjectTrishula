@@ -7,6 +7,8 @@ import type {
   ToolResultMessage,
   UserMessage,
 } from "@earendil-works/pi-ai";
+import { openChatBrokerSession } from "../broker/trading-broker.js";
+import type { RobinhoodRunSession, TradingBroker } from "../broker/types.js";
 import type { Logger } from "../runtime/logger.js";
 import {
   fetchJournalAttachment,
@@ -29,11 +31,15 @@ import {
   type JournalRunProgressInput,
 } from "./convex-client.js";
 import type { JournalModelAdapter, JournalModelReadiness } from "./model.js";
-import { buildJournalSystemPrompt } from "./prompt.js";
 import {
+  buildJournalSystemPrompt,
+  type JournalBrokerPromptState,
+} from "./prompt.js";
+import {
+  buildJournalToolsWithBroker,
   describeToolStart,
   executeJournalTool,
-  journalTools,
+  type JournalToolExecutionContext,
 } from "./tools.js";
 
 export const DEFAULT_MAX_JOURNAL_ITERATIONS = 16;
@@ -56,6 +62,7 @@ export interface JournalAgentRunnerOptions {
   model: JournalModelAdapter;
   convex: JournalConvexClient;
   chartProvider: ChartProvider;
+  broker?: TradingBroker;
   convexSiteUrl: string;
   convexCloudOrigin?: string;
   allowedAttachmentOrigins?: readonly string[];
@@ -312,6 +319,7 @@ class DefaultJournalAgentRunner implements JournalAgentRunner {
       }
     };
 
+    let brokerSession: RobinhoodRunSession | undefined;
     try {
       signal.throwIfAborted();
       const fetchOptions: AttachmentFetchOptions = {
@@ -327,7 +335,20 @@ class DefaultJournalAgentRunner implements JournalAgentRunner {
         fetchOptions.fetch = this.options.attachmentFetch;
       }
 
-      const systemPrompt = buildJournalSystemPrompt(request.settings);
+      const broker = await openChatBrokerSession(this.options.broker, request.ownerId, signal);
+      if (broker.status === "connected") brokerSession = broker.session;
+      signal.throwIfAborted();
+      if (broker.status === "unavailable") {
+        this.options.logger.warn("journal_robinhood_session_open_failed", { runId: request.runId });
+      }
+      const { tools: activeTools, brokerTools } = buildJournalToolsWithBroker(
+        broker.status === "connected" ? broker.tools : [],
+      );
+      const brokerPromptState: JournalBrokerPromptState = broker.status === "connected"
+        ? { status: "connected", toolNames: [...brokerTools.keys()] }
+        : { status: broker.status };
+
+      const systemPrompt = buildJournalSystemPrompt(request.settings, brokerPromptState);
       const messages = await buildInitialMessages(
         request,
         fetchOptions,
@@ -344,7 +365,7 @@ class DefaultJournalAgentRunner implements JournalAgentRunner {
           context: {
             systemPrompt,
             messages,
-            tools: journalTools,
+            tools: activeTools,
           },
           signal,
         });
@@ -392,13 +413,18 @@ class DefaultJournalAgentRunner implements JournalAgentRunner {
           }
           await pushProgress(text.length > 0 ? text : undefined);
 
-          const result = await executeJournalTool(toolCall, {
+          const toolContext: JournalToolExecutionContext = {
             credentials,
             settings: request.settings,
             convex: this.options.convex,
             chartProvider: this.options.chartProvider,
+            brokerTools,
             signal,
-          });
+          };
+          if (brokerSession !== undefined) {
+            toolContext.brokerSession = brokerSession;
+          }
+          const result = await executeJournalTool(toolCall, toolContext);
 
           if (eventIndex >= 0) {
             toolEvents[eventIndex] = {
@@ -476,6 +502,9 @@ class DefaultJournalAgentRunner implements JournalAgentRunner {
         error: message || "Unexpected journal agent error.",
       };
     } finally {
+      if (brokerSession) {
+        await brokerSession.close().catch(() => undefined);
+      }
       if (!inactiveStop && !finalized) {
         finalized = true;
         const completePayload: JournalRunCompleteInput = {

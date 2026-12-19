@@ -60,6 +60,13 @@ for variable_name in \
   }
 done
 
+if [ -n "${EXECUTION_BASE_URL:-}" ]; then
+  sync_function_variable EXECUTION_BASE_URL || {
+    printf 'Convex function environment sync failed for EXECUTION_BASE_URL.\n' >&2
+    exit 1
+  }
+fi
+
 deployment_log="$(mktemp)"
 trap 'rm -f "$deployment_log"; unset CONVEX_SELF_HOSTED_ADMIN_KEY CONVEX_INSTANCE_SECRET' EXIT
 if ! npm run convex:deploy -- \

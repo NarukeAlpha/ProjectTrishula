@@ -1,4 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
+import type { AppConfig } from "../config.js";
+
+// Shared chat and broker access must not change Discord or newspaper ownership.
+export function interactiveActorBinding(config: AppConfig): string | undefined {
+  return config.multiActorEnabled ? undefined : config.boundActorId;
+}
 
 function equal(left: string, right: string): boolean {
   const leftBuffer = Buffer.from(left, "utf8");

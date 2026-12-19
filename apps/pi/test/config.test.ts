@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
+import { interactiveActorBinding } from "../src/identity/actor-binding.js";
 
 const base = {
   NODE_ENV: "test",
@@ -16,7 +17,8 @@ describe("loadConfig", () => {
     expect(config.piAuthPath).toBe("/data/auth.json");
     expect(config.piModel).toBe("gpt-5.6-terra");
     expect(config.brokerMode).toBe("mock");
-    expect(config.robinhoodOAuthRedirectUri).toBe("http://convex.internal/http/broker/robinhood/callback");
+    expect(config.robinhoodOAuthRedirectUri).toBe("http://127.0.0.1:8787/callback");
+    expect(config.multiActorEnabled).toBe(false);
     expect(config.piCredentialKeyVersion).toBe(1);
     expect(config.discordSharedSecret).toBe(base.PI_DISCORD_SHARED_SECRET);
     expect(config.marketResearchEnabled).toBe(false);
@@ -143,6 +145,21 @@ describe("loadConfig", () => {
     })).toThrow(/ROBINHOOD_OAUTH_REDIRECT_URI must use HTTPS/);
   });
 
+  it("accepts loopback redirect URIs and multi-actor mode in production", () => {
+    const config = loadConfig({
+      ...base,
+      NODE_ENV: "production",
+      CONVEX_SITE_URL: "https://convex.example.com/http",
+      MULTI_ACTOR_ENABLED: "true",
+      BOUND_ACTOR_ID: "legacy_owner",
+      ROBINHOOD_OAUTH_REDIRECT_URI: "http://localhost:9999/callback",
+    });
+    expect(config.multiActorEnabled).toBe(true);
+    expect(config.boundActorId).toBe("legacy_owner");
+    expect(interactiveActorBinding(config)).toBeUndefined();
+    expect(config.robinhoodOAuthRedirectUri).toBe("http://localhost:9999/callback");
+  });
+
   it("accepts the dedicated HTTPS callback in production", () => {
     const config = loadConfig({
       ...base,
@@ -152,6 +169,8 @@ describe("loadConfig", () => {
       ROBINHOOD_OAUTH_REDIRECT_URI: "https://convex.example.com/http/broker/robinhood/callback",
     });
     expect(config.robinhoodOAuthRedirectUri).toBe("https://convex.example.com/http/broker/robinhood/callback");
+    expect(config.boundActorId).toBe("actor_1");
+    expect(interactiveActorBinding(config)).toBe("actor_1");
   });
 
   it("requires an independent credential key in Robinhood mode", () => {

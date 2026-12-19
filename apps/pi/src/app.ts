@@ -39,6 +39,7 @@ export interface AppDependencies {
   registry: AppRunRegistry;
   broker?: TradingBroker;
   boundActorId?: string;
+  marketResearchOwnerId?: string;
   discordAgents?: DiscordAgentRunner;
   discordAgentJobs?: DiscordAgentJobRegistry;
   marketResearchEnabled?: boolean;
@@ -73,6 +74,7 @@ interface HealthResponse {
 export function createApp(dependencies: AppDependencies): express.Express {
   const app = express();
   const authenticate = bearerAuthentication(dependencies.sharedSecret);
+  const marketResearchOwnerId = dependencies.marketResearchOwnerId ?? dependencies.boundActorId;
   const authenticateDiscord = bearerAuthentication(dependencies.discordSharedSecret);
   const json = express.json({ limit: "2mb", strict: true });
 
@@ -134,7 +136,7 @@ export function createApp(dependencies: AppDependencies): express.Express {
       response.status(400).json({ error: "exa_invalid_request" });
       return;
     }
-    if (!isBoundActor(dependencies.boundActorId, parsed.data.ownerId)) {
+    if (!isBoundActor(marketResearchOwnerId, parsed.data.ownerId)) {
       response.status(403).json({ error: "actor_mismatch" });
       return;
     }
@@ -166,7 +168,7 @@ export function createApp(dependencies: AppDependencies): express.Express {
       response.status(400).json({ error: "exa_invalid_request" });
       return;
     }
-    if (!isBoundActor(dependencies.boundActorId, query.data.ownerId)) {
+    if (!isBoundActor(marketResearchOwnerId, query.data.ownerId)) {
       response.status(403).json({ error: "actor_mismatch" });
       return;
     }
@@ -185,7 +187,7 @@ export function createApp(dependencies: AppDependencies): express.Express {
       response.status(400).json({ error: "exa_invalid_request" });
       return;
     }
-    if (!isBoundActor(dependencies.boundActorId, query.data.ownerId)) {
+    if (!isBoundActor(marketResearchOwnerId, query.data.ownerId)) {
       response.status(403).json({ error: "actor_mismatch" });
       return;
     }
