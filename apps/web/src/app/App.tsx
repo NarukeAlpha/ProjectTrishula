@@ -10,7 +10,6 @@ import {
 } from "react-router-dom";
 import type { ProductionRuntimeConfig } from "../config/runtime";
 import { useConnectionState } from "../convex/client";
-import { Composer } from "../features/composer/Composer";
 import {
   BottomNavigation,
   PrimaryRail,
@@ -19,10 +18,8 @@ import {
   isChatPathname,
   isJournalPathname,
 } from "../features/navigation/routes";
+import { AskPage } from "../features/threads/AskPage";
 import { ThreadSidebar } from "../features/threads/ThreadSidebar";
-import { Welcome } from "../features/threads/Welcome";
-import { BrokerReturnPage } from "../features/trading/BrokerReturn";
-import { RobinhoodMcpPanel } from "../features/trading/RobinhoodMcpPanel";
 import { AuthStage } from "./AuthStage";
 import { RecoveryBanner } from "./RecoveryBanner";
 
@@ -178,14 +175,6 @@ export function AppShell({
           <Route path="/ask" element={askElement} />
           <Route path="/threads/:threadId" element={threadElement} />
           <Route path="/discord" element={discordElement} />
-          <Route
-            path="/broker/connected"
-            element={<BrokerReturnPage result="connected" />}
-          />
-          <Route
-            path="/broker/failed"
-            element={<BrokerReturnPage result="failed" />}
-          />
           <Route path="*" element={<Navigate to="/journal" replace />} />
         </Routes>
         <BottomNavigation />
@@ -232,17 +221,7 @@ function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
           <JournalPage />
         </Suspense>
       }
-      askElement={
-        <>
-          <main className="workspace-body workspace-body--with-composer">
-            <Welcome />
-            <div className="ask-broker-panel">
-              <RobinhoodMcpPanel />
-            </div>
-          </main>
-          <Composer activeRun={null} />
-        </>
-      }
+      askElement={<AskPage />}
       threadElement={
         <Suspense
           fallback={
@@ -275,7 +254,7 @@ function ProtectedApp({ config }: { config: ProductionRuntimeConfig }) {
   if (window.location.pathname === "/login") return <WorkOSLoginRoute />;
   if (isLoading || !user || convexAuth.isLoading || !convexAuth.isAuthenticated)
     return <AuthStage />;
-  return <AuthenticatedApp config={config} />;
+  return <AuthenticatedApp key={user.id} config={config} />;
 }
 
 export function App({ config }: { config: ProductionRuntimeConfig }) {

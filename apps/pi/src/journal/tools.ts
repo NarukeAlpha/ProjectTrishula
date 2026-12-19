@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type { ImageContent, TextContent, Tool, ToolCall } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import type { McpDiscoveredTool, RobinhoodRunSession } from "../broker/types.js";
+import { RobinhoodReauthRequiredError } from "../broker/mcp-client.js";
 import {
   ChartProviderError,
   MAX_CHART_HEIGHT,
@@ -274,27 +276,27 @@ const robinhoodToolArgsSchema = z.record(z.string(), z.json());
 
 export interface BuiltJournalBrokerTools {
   tools: Tool[];
-  brokerToolNameMap: Map<string, string>;
+  brokerTools: Map<string, McpDiscoveredTool>;
 }
 
 export function buildJournalToolsWithBroker(
   discoveredBrokerTools: readonly McpDiscoveredTool[],
 ): BuiltJournalBrokerTools {
   const tools: Tool[] = [...journalTools];
-  const brokerToolNameMap = new Map<string, string>();
+  const brokerTools = new Map<string, McpDiscoveredTool>();
   for (const discovered of discoveredBrokerTools) {
     const exposedName = `${ROBINHOOD_JOURNAL_TOOL_PREFIX}${discovered.name}`;
-    if (builtinJournalToolNames.has(exposedName) || brokerToolNameMap.has(exposedName)) {
+    if (builtinJournalToolNames.has(exposedName) || brokerTools.has(exposedName)) {
       continue;
     }
-    brokerToolNameMap.set(exposedName, discovered.name);
+    brokerTools.set(exposedName, discovered);
     tools.push({
       name: exposedName,
       description: `${discovered.description} (Read-only Robinhood MCP tool.)`,
       parameters: Type.Unsafe(discovered.inputSchema),
     });
   }
-  return { tools, brokerToolNameMap };
+  return { tools, brokerTools };
 }
 
 interface CompactChartMetadata {
@@ -313,7 +315,7 @@ export interface JournalToolExecutionContext {
   convex: JournalConvexClient;
   chartProvider: ChartProvider;
   brokerSession?: RobinhoodRunSession;
-  brokerToolNameMap?: ReadonlyMap<string, string>;
+  brokerTools?: ReadonlyMap<string, McpDiscoveredTool>;
   signal: AbortSignal;
 }
 
@@ -705,8 +707,8 @@ export async function executeJournalTool(
       }
 
       default: {
-        const rawBrokerToolName = context.brokerToolNameMap?.get(toolCall.name);
-        if (rawBrokerToolName !== undefined) {
+        const brokerTool = context.brokerTools?.get(toolCall.name);
+        if (brokerTool) {
           if (!context.brokerSession) {
             return textResult(
               "Robinhood MCP session is unavailable for this run.",
@@ -715,21 +717,21 @@ export async function executeJournalTool(
             );
           }
           const parsedArgs = robinhoodToolArgsSchema.safeParse(toolCall.arguments ?? {});
-          if (!parsedArgs.success) {
+          if (!parsedArgs.success || !Value.Check(Type.Unsafe(brokerTool.inputSchema), parsedArgs.data)) {
             return textResult(
-              `Invalid ${toolCall.name} arguments: ${formatZodIssues(parsedArgs.error)}`,
+              `Invalid ${toolCall.name} arguments. Check the tool schema.`,
               `${toolCall.name} validation failed`,
               true,
             );
           }
           const result = await context.brokerSession.callTool(
-            rawBrokerToolName,
+            brokerTool.name,
             parsedArgs.data,
             context.signal,
           );
           return textResult(
             JSON.stringify(result),
-            `Read Robinhood data (${rawBrokerToolName})`,
+            `Read Robinhood data (${brokerTool.name})`,
           );
         }
         return textResult(
@@ -747,6 +749,12 @@ export async function executeJournalTool(
       throw context.signal.reason instanceof Error
         ? context.signal.reason
         : new Error("journal_run_aborted");
+    }
+    if (error instanceof RobinhoodReauthRequiredError) {
+      return textResult("Reconnect Robinhood in Journal Settings.", "Reconnect Robinhood", true);
+    }
+    if (context.brokerTools?.has(toolCall.name)) {
+      return textResult("The Robinhood data request failed.", "Robinhood read failed", true);
     }
     if (error instanceof ChartProviderError) {
       return textResult(

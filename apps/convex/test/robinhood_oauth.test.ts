@@ -44,7 +44,9 @@ describe("Robinhood OAuth boundary validation", () => {
       parseRobinhoodCallbackInput(
         "http://127.0.0.1:8787/callback?code=auth-code-123&state=state-xyz",
       ),
-    ).toEqual({ code: "auth-code-123", state: "state-xyz" });
+    ).toEqual({
+      code: "auth-code-123", state: "state-xyz", redirectUri: "http://127.0.0.1:8787/callback",
+    });
 
     expect(
       parseRobinhoodCallbackInput(
@@ -52,15 +54,17 @@ describe("Robinhood OAuth boundary validation", () => {
       ),
     ).toEqual({
       state: "state-xyz",
-      error: "access_denied",
-      errorDescription: "User denied",
+      code: undefined,
+      redirectUri: "http://localhost:8787/callback",
     });
 
     expect(
       parseRobinhoodCallbackInput(
         "https://convex.example.com/http/broker/robinhood/callback?code=c1&state=s1",
       ),
-    ).toEqual({ code: "c1", state: "s1" });
+    ).toEqual({
+      code: "c1", state: "s1", redirectUri: "https://convex.example.com/http/broker/robinhood/callback",
+    });
 
     expect(() => parseRobinhoodCallbackInput("http://evil.example.com/callback?code=c&state=s"))
       .toThrow("HTTPS or a localhost loopback");
@@ -68,5 +72,15 @@ describe("Robinhood OAuth boundary validation", () => {
       .toThrow("HTTPS or a localhost loopback");
     expect(() => parseRobinhoodCallbackInput("not-a-url"))
       .toThrow("full redirect URL");
+  });
+
+  it.each([
+    "state=one&state=two&code=c",
+    "state=s&code=one&code=two",
+    "state=s&code=c&error=access_denied",
+    "state=s&error=denied&error=denied",
+    "state=s&code=c#fragment",
+  ])("rejects ambiguous callback parameters %s", (params) => {
+    expect(() => parseRobinhoodCallbackInput(`http://127.0.0.1:8787/callback?${params}`)).toThrow();
   });
 });

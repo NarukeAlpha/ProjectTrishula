@@ -77,7 +77,7 @@ describe("production trading dashboard", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows the in-memory desktop handoff for a real connection", () => {
+  it("shows the in-memory handoff for a real connection", () => {
     const onDismissAuthorization = vi.fn();
     render(
       <TradingDashboard
@@ -94,7 +94,7 @@ describe("production trading dashboard", () => {
     );
 
     expect(
-      screen.getByRole("heading", { name: "Finish Robinhood on desktop" }),
+      screen.getByRole("heading", { name: "Step 1. Sign in to Robinhood" }),
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(onDismissAuthorization).toHaveBeenCalledOnce();

@@ -42,6 +42,7 @@ function actionLabel(
     return isMock ? "Disconnect mock broker" : "Disconnect Robinhood";
   }
   if (status === "reauth_required") return "Reconnect Robinhood";
+  if (status === "connecting") return "Start over";
   return isMock ? "Connect mock broker" : "Connect Robinhood";
 }
 
@@ -58,6 +59,8 @@ export function RobinhoodMcpPanelView({
   onDismissAuthorization,
 }: RobinhoodMcpPanelViewProps) {
   const connected = status === "connected";
+  const showHandoff =
+    status === "connecting" && !isMock && operation !== "connecting";
   const busy =
     operation === "connecting" ||
     operation === "completing" ||
@@ -73,9 +76,8 @@ export function RobinhoodMcpPanelView({
           <p className="section-kicker">Robinhood MCP</p>
           <h4 id="robinhood-mcp-panel-title">{label}</h4>
           <p className="broker-mcp-copy">
-            Read-only account, position, quote, and order tools load
-            automatically for your user whenever Journal Chat or Chat starts a
-            run.
+            Connect once to let Journal Chat and Chat read your Robinhood
+            account, positions, quotes, and orders.
           </p>
         </div>
         <div className="broker-mcp-controls">
@@ -94,20 +96,19 @@ export function RobinhoodMcpPanelView({
         </div>
       </div>
 
-      {status === "reauth_required" && !authorizationUrl && (
+      {status === "reauth_required" && !error && (
         <p className="connection-note connection-note--error" role="alert">
-          Your Robinhood session expired. Reconnect Robinhood to keep live
-          broker tools active in runs.
+          Your Robinhood session expired. Reconnect to use live account data.
         </p>
       )}
 
-      {error && !authorizationUrl && (
+      {error && !showHandoff && (
         <p className="connection-note connection-note--error" role="alert">
           {error}
         </p>
       )}
 
-      {authorizationUrl && !isMock && (
+      {showHandoff && (
         <RobinhoodHandoff
           authorizationUrl={authorizationUrl}
           onDismiss={onDismissAuthorization}

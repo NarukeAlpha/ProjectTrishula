@@ -14,6 +14,7 @@ const authenticationTag = z.string().length(22).regex(/^[A-Za-z0-9_-]+$/);
 const sha256 = z.string().length(64).regex(/^[a-f0-9]+$/);
 
 const clientInformationSchema = z.object({
+  issuer: z.url().optional(),
   client_id: z.string().min(1).max(8_192),
   client_secret: z.string().min(1).max(8_192).optional(),
   client_id_issued_at: z.number().finite().nonnegative().optional(),
@@ -57,6 +58,9 @@ const storedConnectionSchema = z.object({
   clientInformation: clientInformationSchema.optional(),
   clientRegistration: clientRegistrationBindingSchema.optional(),
   tokens: tokensSchema.optional(),
+  connectionId: z.string().uuid().optional(),
+  reauthReason: z.string().min(1).max(128).optional(),
+  reauthPending: z.boolean().optional(),
   tokenObtainedAt: z.number().int().nonnegative().optional(),
   tokenExpiresAt: z.number().int().nonnegative().optional(),
   oauthTransaction: oauthTransactionSchema.optional(),
@@ -129,6 +133,9 @@ export interface StoredRobinhoodConnection {
   clientInformation?: OAuthClientInformationMixed | undefined;
   clientRegistration?: StoredClientRegistrationBinding | undefined;
   tokens?: OAuthTokens | undefined;
+  connectionId?: string | undefined;
+  reauthReason?: string | undefined;
+  reauthPending?: boolean | undefined;
   tokenObtainedAt?: number | undefined;
   tokenExpiresAt?: number | undefined;
   oauthTransaction?: StoredOAuthTransaction | undefined;
@@ -210,13 +217,9 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function deriveHkdfKey(encryptionKey: string, keyVersion: number): Buffer {
-  const info = Buffer.from(
-    `broker-credential|schema=${ENVELOPE_SCHEMA_VERSION}|provider=${PROVIDER}|key=${keyVersion}`,
-    "utf8",
-  );
+function deriveHkdfKey(encryptionKey: string, actorId: string, keyVersion: number): Buffer {
   return Buffer.from(
-    hkdfSync("sha256", Buffer.from(encryptionKey.trim(), "utf8"), HKDF_SALT, info, 32),
+    hkdfSync("sha256", encryptionKey.trim(), HKDF_SALT, aad(actorId, keyVersion), 32),
   );
 }
 
@@ -226,7 +229,6 @@ function deriveLegacySha256Key(encryptionKey: string): Buffer {
 
 export class ConvexActorStore implements ActorCredentialStore {
   private readonly boundActorId: string | undefined;
-  private readonly key: Buffer;
   private readonly legacyKey: Buffer;
   private readonly fetch: typeof fetch;
   private readonly actorLocks = new Map<string, Promise<void>>();
@@ -243,7 +245,6 @@ export class ConvexActorStore implements ActorCredentialStore {
       throw new Error("BOUND_ACTOR_ID is invalid.");
     }
     this.boundActorId = configuredBoundActor;
-    this.key = deriveHkdfKey(options.encryptionKey, options.keyVersion);
     this.legacyKey = deriveLegacySha256Key(options.encryptionKey);
     this.fetch = options.fetch ?? globalThis.fetch;
   }
@@ -375,7 +376,8 @@ export class ConvexActorStore implements ActorCredentialStore {
 
   private encrypt(actorId: string, value: StoredRobinhoodConnection): EncryptedEnvelope {
     const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.key, iv);
+    const key = deriveHkdfKey(this.options.encryptionKey, actorId, this.options.keyVersion);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
     cipher.setAAD(aad(actorId, this.options.keyVersion));
     const plaintext = Buffer.from(JSON.stringify(value), "utf8");
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
@@ -411,7 +413,8 @@ export class ConvexActorStore implements ActorCredentialStore {
     }
     let plaintext: string;
     try {
-      plaintext = this.decryptWithKey(actorId, envelope, this.key);
+      const key = deriveHkdfKey(this.options.encryptionKey, actorId, envelope.keyVersion);
+      plaintext = this.decryptWithKey(actorId, envelope, key);
     } catch (error) {
       if (envelope.keyVersion !== 1) throw error;
       plaintext = this.decryptWithKey(actorId, envelope, this.legacyKey);

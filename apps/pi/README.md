@@ -20,7 +20,7 @@ This private service runs Project Trishula's web-chat and Discord agents. Convex
 - `POST /portfolio/refresh` accepts `{ "actorId": "..." }`.
 - `POST /orders/execute` accepts `{ "actorId": "...", "proposalId": "...", "fingerprint": "..." }`.
 
-All `/discord/agents/*` routes require `Authorization: Bearer <PI_DISCORD_SHARED_SECRET>`. Other POST routes require `Authorization: Bearer <SERVICE_SHARED_SECRET>`. The two secrets must differ. In production, every actor-bearing request must match `BOUND_ACTOR_ID`.
+All `/discord/agents/*` routes require `Authorization: Bearer <PI_DISCORD_SHARED_SECRET>`. Other POST routes require `Authorization: Bearer <SERVICE_SHARED_SECRET>`. The two secrets must differ. By default, Web Chat and broker requests must match `BOUND_ACTOR_ID` in production.
 
 Discord exposes public-research tools only. It cannot use the brokerage, credential-vault, order, shell, process, code-execution, filesystem, or private-network tools. Web chat keeps a separate capability profile and separate conversation history.
 
@@ -104,7 +104,7 @@ The container starts through `dist/start.js`. When the auth file is absent, it r
 | `SERVICE_SHARED_SECRET` | Internal web-chat service credential. Use at least 32 characters. |
 | `PI_DISCORD_SHARED_SECRET` | Discord-only credential. It must differ from the service secret. |
 | `CONVEX_SITE_URL` | Exact Convex HTTP Actions prefix ending in `/http`. |
-| `BOUND_ACTOR_ID` | Exact WorkOS subject served by this runtime. Required in production. |
+| `BOUND_ACTOR_ID` | WorkOS owner for a single-user deployment. Keep the owner for Discord and market research when sharing Pi. |
 | `EXA_API_KEY` | Pi-only Exa credential. Required only when morning research is enabled. |
 
 ## Trishula profile variables
@@ -150,8 +150,9 @@ The `TRISHULA_SOL_*` names and `sol-research-v1` profile ID remain compatibility
 | `PI_AUTH_BOOTSTRAP` | `false`; read by the container start wrapper |
 | `PI_MODEL` | `gpt-5.6-terra` |
 | `BROKER_MODE` | `mock` |
+| `MULTI_ACTOR_ENABLED` | `false`. Set to `true` only for a shared Pi service behind authenticated Convex routing. |
 | `PI_CREDENTIAL_KEY_VERSION` | `1` |
-| `ROBINHOOD_OAUTH_REDIRECT_URI` | `${CONVEX_SITE_URL}/broker/robinhood/callback` |
+| `ROBINHOOD_OAUTH_REDIRECT_URI` | `http://127.0.0.1:8787/callback` |
 | `ROBINHOOD_OAUTH_CLIENT_ID` | unset; MCP dynamic registration is used when supported |
 | `LIVE_TRADING_ENABLED` | `false` |
 | `MARKET_RESEARCH_ENABLED` | `false` |
@@ -171,7 +172,9 @@ Codex authentication remains separate at `/data/auth.json`. The Robinhood creden
 
 `BROKER_MODE=mock` returns deterministic test data. Set `BROKER_MODE=robinhood` only after the official Robinhood MCP OAuth flow is configured. Live order submission remains disabled until `LIVE_TRADING_ENABLED=true` and the live mutation capability is explicitly implemented and verified.
 
-Production requires an HTTPS callback on the `CONVEX_SITE_URL` origin with the exact `/http/broker/robinhood/callback` path. Register that exact URI with Robinhood.
+The signed-in user pastes the full redirect URL into Chat or Journal Settings. Convex checks the owner, state, expiry, and exact redirect before Pi exchanges the code with PKCE. The optional HTTPS callback on the Convex site only displays instructions.
+
+Each linked Web Chat or Journal Chat run discovers approved Robinhood reads in one MCP session. Pi serializes refreshes per actor. It stores rotated tokens in the encrypted vault and reports revoked grants as `reauth_required`. The model receives tool results only.
 
 ## Commands
 

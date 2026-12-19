@@ -14,6 +14,8 @@ export function requireRobinhoodAuthorizationUrl(value: string): string {
   if (
     url.protocol !== "https:" ||
     !isRobinhoodHost(url.hostname) ||
+    url.pathname !== "/oauth" ||
+    url.hash !== "" ||
     url.username !== "" ||
     url.password !== "" ||
     url.port !== ""
@@ -39,24 +41,35 @@ export function requireRobinhoodOAuthCode(value: string): string {
   return code;
 }
 
-export interface ParsedRobinhoodCallback {
-  state: string;
-  code?: string;
-  error?: string;
-  errorDescription?: string;
-}
-
-function isAllowedCallbackUrl(url: URL): boolean {
-  if (url.username !== "" || url.password !== "") return false;
-  if (url.protocol === "https:") return true;
-  if (url.protocol === "http:") {
-    const hostname = url.hostname.toLowerCase();
-    return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+function singleParameter(url: URL, name: string): string {
+  const values = url.searchParams.getAll(name);
+  if (values.length !== 1 || !values[0]?.trim()) {
+    throw new Error("Robinhood OAuth parameters are missing or ambiguous.");
   }
-  return false;
+  return values[0];
 }
 
-export function parseRobinhoodCallbackInput(rawValue: string): ParsedRobinhoodCallback {
+function callbackEndpoint(url: URL): string {
+  const loopback = url.protocol === "http:" &&
+    ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  const https = url.protocol === "https:" && url.pathname === "/http/broker/robinhood/callback";
+  if ((!loopback && !https) || url.username || url.password || url.hash) {
+    throw new Error("Robinhood callback URL must use HTTPS or a localhost loopback address.");
+  }
+  return `${url.origin}${url.pathname}`;
+}
+
+export function robinhoodAuthorizationParameters(authorizationUrl: string) {
+  const url = new URL(requireRobinhoodAuthorizationUrl(authorizationUrl));
+  const redirect = new URL(singleParameter(url, "redirect_uri"));
+  if (redirect.search) throw new Error("Unexpected Robinhood redirect parameters.");
+  return {
+    state: requireRobinhoodOAuthState(singleParameter(url, "state")),
+    redirectUri: callbackEndpoint(redirect),
+  };
+}
+
+export function parseRobinhoodCallbackInput(rawValue: string) {
   const trimmed = rawValue.trim();
   if (trimmed.length === 0 || trimmed.length > 16_384) {
     throw new Error("Paste the full redirect URL from your browser address bar.");
@@ -67,22 +80,15 @@ export function parseRobinhoodCallbackInput(rawValue: string): ParsedRobinhoodCa
   } catch {
     throw new Error("Paste the full redirect URL from your browser address bar.");
   }
-  if (!isAllowedCallbackUrl(url)) {
-    throw new Error("Robinhood callback URL must use HTTPS or a localhost loopback address.");
+  const redirectUri = callbackEndpoint(url);
+  const state = requireRobinhoodOAuthState(singleParameter(url, "state"));
+  if (url.searchParams.has("error")) {
+    if (url.searchParams.has("code")) throw new Error("Ambiguous Robinhood callback.");
+    singleParameter(url, "error");
+    return { state, redirectUri, code: undefined };
   }
-  const state = requireRobinhoodOAuthState(url.searchParams.get("state") ?? "");
-  const providerError = url.searchParams.get("error")?.trim();
-  if (providerError) {
-    const parsed: ParsedRobinhoodCallback = {
-      state,
-      error: providerError.slice(0, 128),
-    };
-    const description = url.searchParams.get("error_description")?.trim();
-    if (description) parsed.errorDescription = description.slice(0, 512);
-    return parsed;
-  }
-  const code = requireRobinhoodOAuthCode(url.searchParams.get("code") ?? "");
-  return { code, state };
+  const code = requireRobinhoodOAuthCode(singleParameter(url, "code"));
+  return { code, state, redirectUri };
 }
 
 export function requireWebAppOrigin(value = process.env.WEB_APP_ORIGIN): string {

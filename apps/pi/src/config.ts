@@ -255,7 +255,9 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): AppCon
   const robinhoodRedirectUrl = new URL(robinhoodOAuthRedirectUri);
   if (!isLoopbackRedirectUrl(robinhoodRedirectUrl)) {
     if (
-      robinhoodRedirectUrl.pathname !== "/http/broker/robinhood/callback"
+      robinhoodRedirectUrl.username !== ""
+      || robinhoodRedirectUrl.password !== ""
+      || robinhoodRedirectUrl.pathname !== "/http/broker/robinhood/callback"
       || robinhoodRedirectUrl.search !== ""
       || robinhoodRedirectUrl.hash !== ""
     ) {

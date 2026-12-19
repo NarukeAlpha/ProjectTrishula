@@ -12,7 +12,7 @@ import {
 } from "../src/journal/convex-client.js";
 import type { JournalModelAdapter, JournalModelCompletionRequest } from "../src/journal/model.js";
 import { createJournalAgentRunner } from "../src/journal/runner.js";
-import { executeJournalTool } from "../src/journal/tools.js";
+import { buildJournalToolsWithBroker, executeJournalTool } from "../src/journal/tools.js";
 import type { TradingBroker } from "../src/broker/types.js";
 import type { Logger } from "../src/runtime/logger.js";
 
@@ -970,6 +970,7 @@ describe("JournalAgentRunner end-to-end tool loop", () => {
               additionalProperties: false,
             },
           },
+          { name: "submit_order", description: "Place order", inputSchema: { type: "object" } },
         ],
         callTool: callToolSpy,
         close: closeSpy,
@@ -1050,6 +1051,7 @@ describe("JournalAgentRunner end-to-end tool loop", () => {
     expect(openRunSessionSpy).toHaveBeenCalledTimes(1);
     expect(openRunSessionSpy).toHaveBeenCalledWith("user_trader_1", expect.any(AbortSignal));
     expect(seenContexts[0]?.tools?.some((tool) => tool.name === "robinhood_get_equity_orders")).toBe(true);
+    expect(seenContexts[0]?.tools?.some((tool) => tool.name === "robinhood_submit_order")).toBe(false);
     expect(seenContexts[0]?.systemPrompt).toContain("robinhood_get_equity_orders");
     expect(callToolSpy).toHaveBeenCalledWith("get_equity_orders", { status: "filled" }, expect.any(AbortSignal));
     expect(closeSpy).toHaveBeenCalledTimes(1);
@@ -1061,5 +1063,43 @@ describe("JournalAgentRunner end-to-end tool loop", () => {
         summary: "Read Robinhood data (get_equity_orders)",
       },
     ]);
+  });
+
+  it("rejects out-of-schema journal reads and keeps broker error details out of the model", async () => {
+    const request = makeRunRequest();
+    const tools = [{
+      name: "get_equity_orders",
+      description: "Read orders",
+      inputSchema: {
+        type: "object",
+        properties: { status: { type: "string" } },
+        additionalProperties: false,
+      },
+    }];
+    const { brokerTools } = buildJournalToolsWithBroker(tools);
+    const callTool = vi.fn().mockRejectedValue(new Error("sensitive broker error"));
+    const context = {
+      credentials: request,
+      settings: request.settings,
+      convex: new ConvexJournalClient({
+        siteUrl: "https://convex.example.com/http",
+        sharedSecret: "unused",
+        timeoutMs: 100,
+        logger: silentLogger,
+        fetch: vi.fn(),
+      }),
+      chartProvider: { id: "chart_img" as const, isConfigured: () => false, captureChart: vi.fn() },
+      brokerSession: { actorId: request.ownerId, tools, callTool, close: vi.fn() },
+      brokerTools,
+      signal: new AbortController().signal,
+    };
+    const toolName = "robinhood_get_equity_orders";
+    const invalid = await executeJournalTool(makeToolCall("tc-1", toolName, { actorId: "other" }), context);
+    expect(invalid.isError).toBe(true);
+    expect(callTool).not.toHaveBeenCalled();
+    const failed = await executeJournalTool(makeToolCall("tc-2", toolName, { status: "filled" }), context);
+    expect(callTool).toHaveBeenCalledOnce();
+    expect(failed.isError).toBe(true);
+    expect(JSON.stringify(failed)).not.toContain("sensitive broker error");
   });
 });

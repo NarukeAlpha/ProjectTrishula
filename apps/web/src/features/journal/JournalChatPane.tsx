@@ -15,6 +15,10 @@ import type {
 } from "../../convex/types";
 import { Markdown } from "../messages/Markdown";
 import {
+  containsRobinhoodSignInLink,
+  ROBINHOOD_CHAT_WARNING,
+} from "../trading/robinhoodAuthorization";
+import {
   ALLOWED_ATTACHMENT_MIME_TYPES,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -629,7 +633,14 @@ export function JournalChatPane({
           placeholder="Paste a brokerage screenshot or ask for a trade review…"
           value={text}
           disabled={busyAction !== null}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            if (containsRobinhoodSignInLink(event.target.value)) {
+              setError(ROBINHOOD_CHAT_WARNING);
+              return;
+            }
+            if (error === ROBINHOOD_CHAT_WARNING) setError(null);
+            setText(event.target.value);
+          }}
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
         />

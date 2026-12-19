@@ -49,6 +49,16 @@ export function convexMutationFixture(ownerId = "owner_1") {
       return query;
     },
     async get(id: string) { return get(id); },
+    async delete(id: string) {
+      for (const records of tables.values()) {
+        const index = records.findIndex((row) => row._id === id);
+        if (index !== -1) {
+          records.splice(index, 1);
+          return;
+        }
+      }
+      throw new Error("fixture_missing_row");
+    },
     async insert(table: string, value: Record<string, unknown>) {
       const _id = `${table}:${++nextId}`;
       rows(table).push({ ...value, _id, _creationTime: Date.now() });

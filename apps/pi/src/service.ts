@@ -14,6 +14,7 @@ import type { MarketResearchRunner } from "./market-research/runner.js";
 import { MarketResearchJobRegistry } from "./market-research/jobs.js";
 import type { JournalAgentRunner } from "./journal/runner.js";
 import { JournalJobRegistry } from "./journal/jobs.js";
+import { interactiveActorBinding } from "./identity/actor-binding.js";
 
 export interface RunningExecutionService {
   server: Server;
@@ -108,9 +109,10 @@ export async function startExecutionService(
     appDependencies.journal = journal;
     appDependencies.journalJobs = journalJobs;
   }
-  const app = createApp(config.boundActorId
-    ? { ...appDependencies, boundActorId: config.boundActorId }
-    : appDependencies);
+  if (config.boundActorId) appDependencies.marketResearchOwnerId = config.boundActorId;
+  const interactiveActor = interactiveActorBinding(config);
+  if (interactiveActor) appDependencies.boundActorId = interactiveActor;
+  const app = createApp(appDependencies);
 
   const server = await new Promise<Server>((resolve, reject) => {
     const listening = app.listen(config.port, config.host, () => resolve(listening));

@@ -1,14 +1,78 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import { ConvexProvider, ConvexReactClient } from "convex/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppShell } from "../../app/App";
+import { publicApi } from "../../convex/functions";
+import type {
+  BrokerConnectionStatus,
+  TradingDashboardReadModel,
+} from "../../convex/types";
+import { JournalPage } from "../journal/JournalPage";
+import { AskPage } from "../threads/AskPage";
 import { RobinhoodHandoff } from "./RobinhoodHandoff";
-import { RobinhoodMcpPanelView } from "./RobinhoodMcpPanel";
+import { RobinhoodMcpPanel, RobinhoodMcpPanelView } from "./RobinhoodMcpPanel";
 import { safeRobinhoodAuthorizationUrl } from "./robinhoodAuthorization";
+
+function createTradingClient() {
+  const client = new ConvexReactClient("https://test.invalid", {
+    skipConvexDeploymentUrlCheck: true,
+  });
+  const listeners = new Set<() => void>();
+  let dashboard: TradingDashboardReadModel = {
+    connection: null,
+    proposals: [],
+    portfolio: null,
+  };
+  const diary = { settings: {}, trades: [], lessons: [], orderDays: [] };
+  const messages: never[] = [];
+  vi.spyOn(client, "watchQuery").mockImplementation((...[query]) => ({
+    onUpdate(callback) {
+      listeners.add(callback);
+      return () => listeners.delete(callback);
+    },
+    localQueryResult() {
+      if (query === publicApi.trading.getDashboard) return dashboard;
+      if (query === publicApi.journal.getDiary) return diary;
+      if (query === publicApi.journal.listChatMessages) return messages;
+      throw new Error("Unexpected query");
+    },
+    journal: () => undefined,
+    localQueryLogs: () => undefined,
+  }));
+  const action = vi
+    .spyOn(client, "action")
+    .mockRejectedValue(new Error("Unexpected action"));
+  const mutation = vi
+    .spyOn(client, "mutation")
+    .mockRejectedValue(new Error("Unexpected mutation"));
+  function setStatus(status: BrokerConnectionStatus, errorCode = "") {
+    dashboard = {
+      ...dashboard,
+      connection: {
+        status,
+        errorCode,
+        grantedScopes: [],
+        updatedAt: Date.now(),
+      },
+    };
+    act(() => {
+      for (const notify of listeners) notify();
+    });
+  }
+  return { client, action, mutation, setStatus };
+}
+
+const link =
+  "https://robinhood.com/oauth?state=s1&code_challenge=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8787%2Fcallback";
+const redirect = "http://127.0.0.1:8787/callback?code=code-1&state=s1";
 
 afterEach(() => {
   cleanup();
@@ -32,6 +96,8 @@ describe("Robinhood authorization URL validation", () => {
       "https://robinhood.com.evil.example/oauth",
       "https://user:password@robinhood.com/oauth",
       "https://robinhood.com:8443/oauth",
+      "https://robinhood.com/redirect",
+      "https://robinhood.com/oauth#fragment",
       "javascript:alert(1)",
       "/oauth?state=relative",
     ]) {
@@ -61,14 +127,8 @@ describe("phone-first Robinhood handoff", () => {
     expect(openLink).toHaveAttribute("target", "_blank");
     expect(openLink).toHaveAttribute("rel", "noopener noreferrer");
     expect(openLink).toHaveAttribute("referrerpolicy", "no-referrer");
-    expect(
-      screen.getByText(/It can expire.*verification prompt on your phone/s),
-    ).toBeVisible();
-    expect(
-      screen.getByText(
-        /If it expires, dismiss this message and tap Connect Robinhood for a new link/,
-      ),
-    ).toBeVisible();
+    expect(screen.getByText(/in a new tab and approve/)).toBeVisible();
+    expect(screen.getByText(/expires in 20 minutes/)).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Copy private link" }));
     await waitFor(() =>
@@ -114,7 +174,7 @@ describe("phone-first Robinhood handoff", () => {
         isMock={false}
         isLoading={false}
         operation={null}
-        authorizationUrl="https://robinhood.com/oauth?state=s1&code_challenge=c1"
+        authorizationUrl={link}
         error={null}
         onToggleConnection={onToggleConnection}
         onCompleteAuthorization={onCompleteAuthorization}
@@ -122,20 +182,135 @@ describe("phone-first Robinhood handoff", () => {
       />,
     );
 
-    const input = screen.getByLabelText(
-      /Step 2: Paste the redirected localhost URL/i,
-    );
+    const input = screen.getByLabelText(/Paste the redirect URL/i);
+    for (const invalid of [
+      link,
+      redirect.replace("s1", "other-state"),
+      redirect.replace("8787", "8788"),
+      redirect.replace("127.0.0.1", "example.com"),
+    ]) {
+      fireEvent.change(input, { target: { value: invalid } });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+      expect(onCompleteAuthorization).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert")).toHaveTextContent(/full address/);
+      expect(input).toHaveValue("");
+    }
     fireEvent.change(input, {
-      target: {
-        value: "  http://127.0.0.1:8787/callback?code=code-1&state=s1  ",
-      },
+      target: { value: `  ${redirect}  ` },
     });
     fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
 
     await waitFor(() => {
-      expect(onCompleteAuthorization).toHaveBeenCalledWith(
-        "http://127.0.0.1:8787/callback?code=code-1&state=s1",
-      );
+      expect(onCompleteAuthorization).toHaveBeenCalledWith(redirect);
     });
+    expect(input).toHaveValue("");
+  });
+
+  it("starts in Chat and completes in Journal Settings without sending either link to chat", async () => {
+    const { client, action, mutation, setStatus } = createTradingClient();
+    action.mockResolvedValueOnce({
+      status: "authorization_required",
+      authorizationUrl: link,
+    });
+    render(
+      <ConvexProvider client={client}>
+        <MemoryRouter initialEntries={["/ask"]}>
+          <AppShell
+            subtitle="Trading journal"
+            userLabel="Trader"
+            onSignOut={vi.fn()}
+            renderThreadSidebar={() => null}
+            journalElement={<JournalPage />}
+            askElement={<AskPage />}
+            threadElement={null}
+            discordElement={null}
+          />
+        </MemoryRouter>
+      </ConvexProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Connect Robinhood" }));
+    expect(action).toHaveBeenCalledWith(
+      publicApi.trading.startRobinhoodConnection,
+      {},
+    );
+    setStatus("connecting");
+    expect(
+      await screen.findByRole("link", { name: "Open Robinhood" }),
+    ).toHaveAttribute("href", link);
+    const chat = screen.getByLabelText("Ask Trishula");
+    fireEvent.change(chat, { target: { value: redirect } });
+    expect(chat).toHaveValue("");
+    expect(
+      screen.getByText(/Keep Robinhood sign-in links private/),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    fireEvent.change(chat, {
+      target: { value: "Review https://robinhood.com/stocks/QQQ" },
+    });
+    expect(chat).toHaveValue("Review https://robinhood.com/stocks/QQQ");
+    fireEvent.click(screen.getAllByRole("link", { name: "Journal" })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Journal Chat" }));
+    const journal = screen.getByLabelText("Message Journal Chat");
+    for (const value of [link, `Here's the URL ${redirect}`]) {
+      fireEvent.change(journal, { target: { value } });
+      expect(journal).toHaveValue("");
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /Keep Robinhood sign-in links private/,
+      );
+    }
+    expect(
+      screen.getByRole("button", { name: "Send journal message" }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Journal Chat" }));
+    const input = screen.getByLabelText(/Paste the redirect URL/i);
+    fireEvent.change(input, { target: { value: redirect } });
+    action.mockResolvedValueOnce({ status: "connected", grantedScopes: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+    expect(action).toHaveBeenCalledWith(
+      publicApi.trading.completeRobinhoodConnection,
+      { callbackUrl: redirect },
+    );
+    setStatus("connected");
+    expect(
+      await screen.findByRole("button", { name: "Disconnect Robinhood" }),
+    ).toBeVisible();
+    expect(mutation).not.toHaveBeenCalled();
+  });
+
+  it("resumes a pending sign-in after a reload without storing links or rendering raw errors", async () => {
+    const storageWrite = vi.spyOn(Storage.prototype, "setItem");
+    const { client, action, setStatus } = createTradingClient();
+    setStatus("connecting");
+    render(
+      <ConvexProvider client={client}>
+        <RobinhoodMcpPanel />
+      </ConvexProvider>,
+    );
+    expect(screen.queryByRole("link", { name: "Open Robinhood" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeEnabled();
+    const input = screen.getByLabelText(/Paste the redirect URL/i);
+    action.mockRejectedValue(new Error(`Convex error: ${redirect}`));
+    fireEvent.change(input, { target: { value: redirect } });
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Could not finish/,
+    );
+    expect(action).toHaveBeenCalledWith(
+      publicApi.trading.completeRobinhoodConnection,
+      { callbackUrl: redirect },
+    );
+    expect(input).toHaveValue("");
+    expect(document.body).not.toHaveTextContent("code-1");
+    expect(storageWrite).not.toHaveBeenCalled();
+
+    setStatus("error", "authorization_expired");
+    expect(screen.getByRole("alert")).toHaveTextContent(/link expired/);
+    expect(screen.queryByLabelText(/Paste the redirect URL/i)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Connect Robinhood" }),
+    ).toBeEnabled();
   });
 });

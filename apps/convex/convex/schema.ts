@@ -598,7 +598,8 @@ export default defineSchema({
   brokerOAuthTransactions: defineTable({
     ownerId: v.string(),
     provider: v.literal("robinhood"),
-    stateHash: v.string(),
+    stateHash: v.optional(v.string()),
+    redirectUri: v.optional(v.string()),
     expiresAt: v.number(),
     createdAt: v.number(),
   })

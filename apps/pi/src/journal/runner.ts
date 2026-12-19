@@ -7,11 +7,8 @@ import type {
   ToolResultMessage,
   UserMessage,
 } from "@earendil-works/pi-ai";
-import type {
-  RobinhoodRunSession,
-  RobinhoodSessionOpenResult,
-  TradingBroker,
-} from "../broker/types.js";
+import { openChatBrokerSession } from "../broker/trading-broker.js";
+import type { RobinhoodRunSession, TradingBroker } from "../broker/types.js";
 import type { Logger } from "../runtime/logger.js";
 import {
   fetchJournalAttachment,
@@ -338,35 +335,18 @@ class DefaultJournalAgentRunner implements JournalAgentRunner {
         fetchOptions.fetch = this.options.attachmentFetch;
       }
 
-      let brokerPromptState: JournalBrokerPromptState = { status: "disconnected" };
-      if (this.options.broker) {
-        try {
-          const opened: RobinhoodSessionOpenResult = await this.options.broker.openRunSession(
-            request.ownerId,
-            signal,
-          );
-          if (opened.status === "connected") {
-            brokerSession = opened.session;
-          } else if (opened.status === "reauth_required") {
-            brokerPromptState = { status: "reauth_required" };
-          }
-        } catch (brokerError) {
-          this.options.logger.warn("journal_robinhood_session_open_failed", {
-            runId: request.runId,
-            error: brokerError instanceof Error ? brokerError.message.slice(0, 200) : "broker_open_failed",
-          });
-        }
+      const broker = await openChatBrokerSession(this.options.broker, request.ownerId, signal);
+      if (broker.status === "connected") brokerSession = broker.session;
+      signal.throwIfAborted();
+      if (broker.status === "unavailable") {
+        this.options.logger.warn("journal_robinhood_session_open_failed", { runId: request.runId });
       }
-
-      const { tools: activeTools, brokerToolNameMap } = buildJournalToolsWithBroker(
-        brokerSession?.tools ?? [],
+      const { tools: activeTools, brokerTools } = buildJournalToolsWithBroker(
+        broker.status === "connected" ? broker.tools : [],
       );
-      if (brokerSession && brokerToolNameMap.size > 0) {
-        brokerPromptState = {
-          status: "connected",
-          toolNames: [...brokerToolNameMap.keys()],
-        };
-      }
+      const brokerPromptState: JournalBrokerPromptState = broker.status === "connected"
+        ? { status: "connected", toolNames: [...brokerTools.keys()] }
+        : { status: broker.status };
 
       const systemPrompt = buildJournalSystemPrompt(request.settings, brokerPromptState);
       const messages = await buildInitialMessages(
@@ -438,7 +418,7 @@ class DefaultJournalAgentRunner implements JournalAgentRunner {
             settings: request.settings,
             convex: this.options.convex,
             chartProvider: this.options.chartProvider,
-            brokerToolNameMap,
+            brokerTools,
             signal,
           };
           if (brokerSession !== undefined) {

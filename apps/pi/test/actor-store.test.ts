@@ -1,3 +1,4 @@
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ConvexActorStore, defaultConnection } from "../src/broker/actor-store.js";
@@ -117,6 +118,25 @@ function createStore(vault: CredentialVaultFake): ConvexActorStore {
 }
 
 describe("Convex actor credential store", () => {
+  it("reads a pre-HKDF v1 credential and rewrites it under the actor key", async () => {
+    const vault = new CredentialVaultFake();
+    const store = createStore(vault);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", createHash("sha256").update(encryptionKey).digest(), iv);
+    cipher.setAAD(Buffer.from(`broker-credential|schema=1|actor=${actorId}|provider=robinhood|key=1`));
+    const value = { ...defaultConnection(actorId), tokens: { access_token: "legacy", token_type: "Bearer" } };
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+    vault.credential = {
+      schemaVersion: 1, actorId, provider: "robinhood", keyVersion: 1, algorithm: "A256GCM",
+      iv: iv.toString("base64url"), ciphertext: ciphertext.toString("base64url"),
+      authTag: cipher.getAuthTag().toString("base64url"),
+    };
+    expect(await store.read(actorId)).toEqual(value);
+    await store.update(actorId, (current) => ({ ...current!, label: "Robinhood" }));
+    expect(vault.credential.ciphertext).not.toBe(ciphertext.toString("base64url"));
+    expect(await store.read(actorId)).toMatchObject({ ...value, label: "Robinhood" });
+  });
+
   it("stores only an authenticated opaque envelope and decrypts it for the bound actor", async () => {
     const vault = new CredentialVaultFake();
     const store = createStore(vault);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
+import { interactiveActorBinding } from "../src/identity/actor-binding.js";
 
 const base = {
   NODE_ENV: "test",
@@ -150,10 +151,12 @@ describe("loadConfig", () => {
       NODE_ENV: "production",
       CONVEX_SITE_URL: "https://convex.example.com/http",
       MULTI_ACTOR_ENABLED: "true",
+      BOUND_ACTOR_ID: "legacy_owner",
       ROBINHOOD_OAUTH_REDIRECT_URI: "http://localhost:9999/callback",
     });
     expect(config.multiActorEnabled).toBe(true);
-    expect(config.boundActorId).toBeUndefined();
+    expect(config.boundActorId).toBe("legacy_owner");
+    expect(interactiveActorBinding(config)).toBeUndefined();
     expect(config.robinhoodOAuthRedirectUri).toBe("http://localhost:9999/callback");
   });
 
@@ -166,6 +169,8 @@ describe("loadConfig", () => {
       ROBINHOOD_OAUTH_REDIRECT_URI: "https://convex.example.com/http/broker/robinhood/callback",
     });
     expect(config.robinhoodOAuthRedirectUri).toBe("https://convex.example.com/http/broker/robinhood/callback");
+    expect(config.boundActorId).toBe("actor_1");
+    expect(interactiveActorBinding(config)).toBe("actor_1");
   });
 
   it("requires an independent credential key in Robinhood mode", () => {

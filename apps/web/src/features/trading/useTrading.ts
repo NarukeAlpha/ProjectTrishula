@@ -50,9 +50,10 @@ export function useTrading(): TradingController {
   const dismissAuthorization = useCallback(() => setAuthorizationUrl(null), []);
 
   useEffect(() => {
-    if (dashboard.brokerConnection === "connected") {
+    if (dashboard.brokerConnection !== "connecting") {
       setAuthorizationUrl(null);
     }
+    if (dashboard.brokerConnection === "connected") setError(null);
   }, [dashboard.brokerConnection]);
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -77,7 +78,7 @@ export function useTrading(): TradingController {
       try {
         await disconnectRobinhood({});
       } catch {
-        setError("Signal could not disconnect Robinhood. Try again.");
+        setError("Could not disconnect Robinhood. Try again.");
       } finally {
         setOperation(null);
       }
@@ -96,12 +97,8 @@ export function useTrading(): TradingController {
         setAuthorizationUrl(safeUrl);
         return;
       }
-      if (result.status === "connected") {
-        setAuthorizationUrl(null);
-        await refreshPortfolio({});
-      }
     } catch {
-      setError("Signal could not start the Robinhood connection. Try again.");
+      setError("Could not start Robinhood sign-in. Try again.");
     } finally {
       setOperation(null);
     }
@@ -109,7 +106,6 @@ export function useTrading(): TradingController {
     dashboard.brokerConnection,
     disconnectRobinhood,
     operation,
-    refreshPortfolio,
     startConnection,
   ]);
 
@@ -121,11 +117,9 @@ export function useTrading(): TradingController {
       try {
         await completeConnection({ callbackUrl });
         setAuthorizationUrl(null);
-      } catch (failure) {
+      } catch {
         setError(
-          failure instanceof Error && failure.message.trim().length > 0
-            ? failure.message
-            : "Signal could not finish the Robinhood connection. Start again and paste the new redirect URL.",
+          "Could not finish Robinhood sign-in. Start a new connection and paste the new redirect URL.",
         );
       } finally {
         setOperation(null);
@@ -183,7 +177,12 @@ export function useTrading(): TradingController {
     dashboard,
     authorizationUrl,
     decisionBusyId,
-    error,
+    error:
+      dashboardResult?.connection?.errorCode === "authorization_expired"
+        ? "The Robinhood sign-in link expired. Connect again to get a new link."
+        : dashboardResult?.connection?.errorCode === "authorization_denied"
+          ? "Robinhood access was denied. Connect again to try another sign-in."
+          : error,
     isLoading: dashboardResult === undefined,
     operation,
     clearError,

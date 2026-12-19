@@ -88,6 +88,7 @@ railway variable set \
   'CONVEX_INSTANCE_SECRET=${{convex-backend.INSTANCE_SECRET}}' \
   'CONVEX_SELF_HOSTED_URL=http://${{convex-backend.RAILWAY_PRIVATE_DOMAIN}}:3210' \
   'DISCORD_GATEWAY_SHARED_SECRET=${{convex-backend.DISCORD_GATEWAY_SHARED_SECRET}}' \
+  'EXECUTION_BASE_URL=${{convex-backend.EXECUTION_BASE_URL}}' \
   'EXECUTION_PRIVATE_DOMAIN_SUFFIX=${{convex-backend.EXECUTION_PRIVATE_DOMAIN_SUFFIX}}' \
   'MARKET_RESEARCH_OWNER_ID=${{pi.BOUND_ACTOR_ID}}' \
   'SERVICE_SHARED_SECRET=${{convex-backend.SERVICE_SHARED_SECRET}}' \
@@ -116,7 +117,6 @@ railway variable set \
   --skip-deploys \
   'SERVICE_SHARED_SECRET=${{convex-backend.SERVICE_SHARED_SECRET}}' \
   'PI_AUTH_PATH=/data/auth.json' \
-  'BROKER_MODE=mock' \
   'LIVE_TRADING_ENABLED=false' \
   'TRISHULA_LUNA_MODEL=gpt-5.6-luna' \
   'TRISHULA_LUNA_REASONING_EFFORT=xhigh' \

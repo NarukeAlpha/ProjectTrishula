@@ -189,6 +189,130 @@ function createRobinhoodFetchMock() {
   return { fetchFn, registrations, tokenRequests };
 }
 
+function connectedStore() {
+  const store = new MemoryActorStore();
+  store.value = {
+    schemaVersion: 1,
+    actorId,
+    clientInformation: { client_id: "test-robinhood-client" },
+    tokens: { access_token: "initial", refresh_token: "refresh", token_type: "Bearer" },
+    updatedAt: Date.now(),
+    grantedScopes: ["internal"],
+  };
+  return store;
+}
+
+const rpcRequest = z.object({
+  id: z.number().optional(),
+  method: z.string(),
+  params: z.object({ cursor: z.string().optional() }).optional(),
+});
+
+function mcpServer() {
+  const methods: string[] = [];
+  const fetchFn = vi.fn(async (input: string | URL, init?: RequestInit) => {
+    expect(init?.redirect).toBe("error");
+    if (new URL(input).href === tokenUrl) {
+      methods.push("refresh");
+      expect(new URLSearchParams(String(init?.body)).get("refresh_token")).toBe("refresh");
+      return jsonResponse({
+        access_token: "renewed", refresh_token: "rotated", token_type: "Bearer", expires_in: 3600,
+      });
+    }
+    expect(new URL(input).href).toBe(ROBINHOOD_MCP_URL);
+    const authorization = new Headers(init?.headers).get("Authorization");
+    if (authorization === "Bearer initial") return new Response(null, { status: 401 });
+    expect(authorization).toBe("Bearer renewed");
+    if (init?.method === "GET") return new Response(null, { status: 405 });
+    const { method, params, id } = rpcRequest.parse(JSON.parse(String(init?.body)));
+    methods.push(method);
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+    const respond = (result: CanonicalJsonValue) => jsonResponse({ jsonrpc: "2.0", id, result });
+    if (method === "initialize") return respond({
+      protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    });
+    const inputSchema = { type: "object", properties: {} };
+    if (method === "tools/list") {
+      if (params?.cursor) return respond({ tools: [{ name: "get_option_orders", inputSchema }] });
+      return respond({
+        tools: [
+          { name: "get_portfolio", inputSchema },
+          { name: "add_to_watchlist", annotations: { readOnlyHint: true }, inputSchema },
+          { name: "get_accounts", annotations: { readOnlyHint: false }, inputSchema },
+        ],
+        nextCursor: "page2",
+      });
+    }
+    if (method === "tools/call") return respond({ content: [{ type: "text", text: "[]" }] });
+    throw new Error("Unexpected MCP method.");
+  });
+  return { fetchFn, methods };
+}
+
+describe("Robinhood run sessions", () => {
+  it("shares a 401 refresh, discovers paginated reads once per run, and stops on relink", async () => {
+    const store = connectedStore();
+    const { fetchFn, methods } = mcpServer();
+    const client = new RobinhoodMcpClient({ store, serverUrl: ROBINHOOD_MCP_URL, redirectUri, fetchFn });
+    const [first, second] = await Promise.all([client.openRunSession(actorId), client.openRunSession(actorId)]);
+    if (first.status !== "connected" || second.status !== "connected") throw new Error("Expected sessions.");
+    expect(methods.filter((method) => method === "refresh")).toHaveLength(1);
+    expect(store.value?.tokens).toMatchObject({ refresh_token: "rotated", issuer: ROBINHOOD_MCP_URL });
+    expect(first.session.tools.map((tool) => tool.name)).toEqual(["get_portfolio", "get_option_orders"]);
+    await expect(first.session.callTool("add_to_watchlist", {})).rejects.toThrow(/allowlist/);
+    await expect(first.session.callTool("get_option_orders", {})).resolves.toEqual([]);
+    await expect(first.session.callTool("get_portfolio", {})).resolves.toEqual([]);
+    expect(methods.filter((method) => method === "tools/list")).toHaveLength(4);
+    await client.disconnect(actorId);
+    await store.write({ ...connectedStore().value!, connectionId: crypto.randomUUID() });
+    await expect(second.session.callTool("get_option_orders", {})).rejects.toThrow(/changed/);
+    expect(methods.filter((method) => method === "tools/call")).toHaveLength(2);
+    await Promise.all([first.session.close(), second.session.close()]);
+    await expect(first.session.callTool("get_portfolio", {})).rejects.toThrow(/closed/);
+  });
+
+  it("keeps credentials on a temporary refresh failure and retries a missed revocation notification", async () => {
+    const store = connectedStore();
+    const notify = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("Unavailable"));
+    let unavailable = true;
+    const fetchFn = async (input: string | URL) => {
+      if (new URL(input).href === ROBINHOOD_MCP_URL) return new Response(null, { status: 401 });
+      if (unavailable) return new Response("temporarily unavailable", { status: 503 });
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    };
+    const client = new RobinhoodMcpClient({
+      store, serverUrl: ROBINHOOD_MCP_URL, redirectUri, fetchFn, onReauthRequired: notify,
+    });
+    await expect(client.openRunSession(actorId)).rejects.toThrow();
+    expect(store.value?.tokens?.refresh_token).toBe("refresh");
+    expect(notify).not.toHaveBeenCalled();
+    unavailable = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(client.openRunSession(actorId)).resolves.toMatchObject({ status: "reauth_required" });
+    }
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(store.value?.tokens).toBeUndefined();
+    expect(store.value?.reauthPending).toBe(false);
+    await expect(client.status(actorId)).resolves.toMatchObject({ status: "reauth_required" });
+  });
+
+  it("keeps exchanged tokens after transient verification failure and rechecks on retry", async () => {
+    const store = new MemoryActorStore();
+    const oauth = createRobinhoodFetchMock();
+    const verifyConnection = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("Transient failure"));
+    const client = new RobinhoodMcpClient({
+      store, serverUrl: ROBINHOOD_MCP_URL, redirectUri, fetchFn: oauth.fetchFn, verifyConnection,
+    });
+    await client.start(actorId);
+    await expect(client.complete(actorId, "code", pendingState(store))).rejects.toThrow(/Transient/);
+    expect(store.value?.tokens?.access_token).toBe("test-access-token");
+    expect(store.value?.oauthTransaction).toBeUndefined();
+    await expect(client.start(actorId)).resolves.toMatchObject({ status: "connected" });
+    expect(verifyConnection).toHaveBeenCalledTimes(2);
+    expect(oauth.tokenRequests).toHaveLength(1);
+  });
+});
+
 describe("Robinhood OAuth transaction", () => {
   it("uses Robinhood metadata, DCR, PKCE, and resource binding through the real SDK", async () => {
     const store = new MemoryActorStore();
@@ -483,8 +607,11 @@ describe("Robinhood OAuth transaction", () => {
 
   it("filters Robinhood MCP tools strictly to read-only operations", () => {
     expect(isReadOnlyRobinhoodTool({ name: "get_portfolio" })).toBe(true);
-    expect(isReadOnlyRobinhoodTool({ name: "list_option_orders" })).toBe(true);
-    expect(isReadOnlyRobinhoodTool({ name: "custom_lookup", annotations: { readOnlyHint: true } })).toBe(true);
+    expect(isReadOnlyRobinhoodTool({ name: "get_option_orders" })).toBe(true);
+    expect(isReadOnlyRobinhoodTool({ name: "get_pnl_trade_history" })).toBe(true);
+    expect(isReadOnlyRobinhoodTool({ name: "custom_lookup", annotations: { readOnlyHint: true } })).toBe(false);
+    expect(isReadOnlyRobinhoodTool({ name: "add_to_watchlist" })).toBe(false);
+    expect(isReadOnlyRobinhoodTool({ name: "get_portfolio", annotations: { readOnlyHint: false } })).toBe(false);
     expect(isReadOnlyRobinhoodTool({ name: "place_equity_order" })).toBe(false);
     expect(isReadOnlyRobinhoodTool({ name: "cancel_order" })).toBe(false);
     expect(isReadOnlyRobinhoodTool({ name: "buy_stock" })).toBe(false);
