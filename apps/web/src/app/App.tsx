@@ -225,8 +225,15 @@ function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
       userLabel={userLabel}
       userTitle={user?.email}
       onSignOut={() => {
-        if (sessionExpired) window.location.replace(window.location.origin);
-        else signOut({ returnTo: window.location.origin });
+        if (sessionExpired) {
+          window.location.replace(window.location.origin);
+          return;
+        }
+        try {
+          signOut({ returnTo: window.location.origin });
+        } catch {
+          window.location.replace(window.location.origin);
+        }
       }}
       sessionBanner={
         sessionExpired || (paused && !isLoading && !convexAuth.isLoading) ? (

@@ -1,16 +1,65 @@
-import { parse } from "tldts";
+const HOSTNAME_PATTERN =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
-function cookieSite(hostname: string) {
-  const site = parse(hostname, { allowPrivateDomains: true });
-  // Treat railway.app as shared too. Only up.railway.app is on the suffix list.
+const RESERVED_TLDS = new Set(["localhost", "local", "internal", "invalid"]);
+
+const SHARED_HOSTING_SUFFIXES = new Set([
+  "railway.app",
+  "up.railway.app",
+  "vercel.app",
+  "netlify.app",
+  "pages.dev",
+  "onrender.com",
+  "fly.dev",
+  "github.io",
+  "web.app",
+  "firebaseapp.com",
+  "workers.dev",
+  "herokuapp.com",
+  "appspot.com",
+  "cloudfront.net",
+  "azurewebsites.net",
+  "workos.com",
+]);
+
+const MULTI_LABEL_CCTLD_PREFIXES = new Set([
+  "ac",
+  "co",
+  "com",
+  "edu",
+  "go",
+  "gov",
+  "gr",
+  "ltd",
+  "me",
+  "mil",
+  "ne",
+  "net",
+  "or",
+  "org",
+  "plc",
+  "sch",
+]);
+
+function cookieSite(hostname: string): string | null {
+  const host = hostname.toLowerCase();
+  if (host.length > 253 || !HOSTNAME_PATTERN.test(host)) return null;
+  const labels = host.split(".");
+  const tld = labels[labels.length - 1] ?? "";
+  if (RESERVED_TLDS.has(tld)) return null;
+  const lastTwo = labels.slice(-2).join(".");
+  const lastThree = labels.length >= 3 ? labels.slice(-3).join(".") : null;
   if (
-    site.hostname !== hostname.toLowerCase() ||
-    !site.isIcann ||
-    site.domain === "railway.app" ||
-    site.domain === "workos.com"
-  )
+    SHARED_HOSTING_SUFFIXES.has(lastTwo) ||
+    (lastThree !== null && SHARED_HOSTING_SUFFIXES.has(lastThree))
+  ) {
     return null;
-  return site.domain;
+  }
+  const secondLevel = labels[labels.length - 2] ?? "";
+  if (tld.length === 2 && MULTI_LABEL_CCTLD_PREFIXES.has(secondLevel)) {
+    return labels.length >= 3 ? lastThree : null;
+  }
+  return lastTwo;
 }
 
 export function shouldUseAuthKitDevMode(
