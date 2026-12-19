@@ -1,6 +1,6 @@
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { CodexRuntime } from "../pi/codex-runtime.js";
-import { withAstraServiceTier } from "../pi/codex-transport.js";
+import { withAstraServiceTier, type CodexServiceTier } from "../pi/codex-transport.js";
 
 export const journalReasoningEfforts = ["low", "medium", "high", "xhigh", "max"] as const;
 export type JournalReasoningEffort = (typeof journalReasoningEfforts)[number];
@@ -27,7 +27,7 @@ export interface JournalModelAdapter {
 
 interface CodexCompletionOptions {
   reasoning: JournalReasoningEffort;
-  serviceTier: string;
+  serviceTier: CodexServiceTier;
   signal?: AbortSignal;
 }
 
@@ -41,6 +41,7 @@ export class CodexJournalModelAdapter implements JournalModelAdapter {
     private readonly runtime: CodexRuntime,
     readonly modelId: string,
     private readonly defaultReasoning: JournalReasoningEffort = "high",
+    private readonly defaultServiceTier: CodexServiceTier = "default",
   ) {}
 
   async initialize(): Promise<void> {
@@ -77,7 +78,7 @@ export class CodexJournalModelAdapter implements JournalModelAdapter {
     const reasoning = request.reasoning ?? this.defaultReasoning;
     const baseOptions: CodexCompletionOptions = {
       reasoning,
-      serviceTier: "priority",
+      serviceTier: this.defaultServiceTier,
     };
     if (request.signal !== undefined) {
       baseOptions.signal = request.signal;
@@ -96,6 +97,7 @@ export function createCodexJournalModelAdapter(
   runtime: CodexRuntime,
   modelId: string,
   defaultReasoning: JournalReasoningEffort = "high",
+  defaultServiceTier: CodexServiceTier = "default",
 ): JournalModelAdapter {
-  return new CodexJournalModelAdapter(runtime, modelId, defaultReasoning);
+  return new CodexJournalModelAdapter(runtime, modelId, defaultReasoning, defaultServiceTier);
 }

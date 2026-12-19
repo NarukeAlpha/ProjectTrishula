@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- Tool tests provide an unused extension context; the research tools do not read runtime UI APIs. */
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import { createMorningPaperResearchTools, type MorningPaperResearchToolsOptions } from "../src/market-research/agent-tools.js";
 import {
@@ -75,7 +75,7 @@ function fixture(overrides: Partial<MorningPaperResearchToolsOptions> = {}, clie
   const call = (name: string, params: Parameters<(typeof tools.tools)[number]["execute"]>[1], signal?: AbortSignal) => {
     const tool = tools.tools.find((item) => item.name === name);
     if (tool === undefined) throw new Error("missing_fixture_tool");
-    return tool.execute("fixture-call", params, signal, undefined, {} as ExtensionContext);
+    return tool.execute("fixture-call", params, signal, undefined, {} as ExtensionToolContext);
   };
   return { tools, search, getContents, exaClient, onEvidence, call };
 }

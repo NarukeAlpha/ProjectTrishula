@@ -15,7 +15,8 @@ describe("loadConfig", () => {
     expect(config.globalConcurrency).toBe(4);
     expect(config.batchWindowMs).toBe(25);
     expect(config.piAuthPath).toBe("/data/auth.json");
-    expect(config.piModel).toBe("gpt-5.6-terra");
+    expect(config.piModel).toBe("gpt-6.3-astra");
+    expect(config.piServiceTier).toBe("default");
     expect(config.brokerMode).toBe("mock");
     expect(config.robinhoodOAuthRedirectUri).toBe("http://127.0.0.1:8787/callback");
     expect(config.multiActorEnabled).toBe(false);
@@ -229,8 +230,9 @@ describe("loadConfig", () => {
     expect(defaults.chartImgApiKey).toBeUndefined();
     expect(defaults.chartImgPlan).toBe("pro");
     expect(defaults.convexCloudOrigin).toBeUndefined();
-    expect(defaults.journalModel).toBe("gpt-6-astra");
+    expect(defaults.journalModel).toBe("gpt-6.3-astra");
     expect(defaults.journalReasoningEffort).toBe("high");
+    expect(defaults.journalServiceTier).toBe("default");
 
     const blankKey = loadConfig({
       ...base,

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type {
-  Api,
-  AssistantMessage,
-  Model,
-  ModelsSimpleStreamOptions,
+import {
+  normalizeContext,
+  type Api,
+  type AssistantMessage,
+  type Model,
+  type ModelsSimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { describe, expect, it, vi } from "vitest";
@@ -189,7 +190,7 @@ function pinnedCodexRuntime(): Pick<ModelRuntime, "completeSimple"> {
       apiKey,
     };
     if (headers !== undefined) pinnedOptions.headers = headers;
-    return provider.streamSimple(providerModel, context, pinnedOptions).result();
+    return provider.streamSimple(providerModel, normalizeContext(context), pinnedOptions).result();
   };
   return { completeSimple };
 }

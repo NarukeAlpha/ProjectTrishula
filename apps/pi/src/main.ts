@@ -60,6 +60,7 @@ async function main(): Promise<void> {
       codexRuntime,
       config.journalModel,
       config.journalReasoningEffort,
+      config.journalServiceTier,
     ),
     convex: new ConvexJournalClient({
       siteUrl: config.convexSiteUrl,

@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- Synthetic Pi tool contexts never use extension operations. */
 import { describe, expect, it, vi } from "vitest";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { validateComposedEdition, type MorningPaperComposer } from "../src/market-research/composer.js";
 import {
   marketResearchEvidenceItemSchema, marketResearchJobRequestSchema, marketResearchPreferencesSchema,
@@ -440,7 +440,7 @@ describe("agent-led newspaper research", () => {
       if (!research) throw new Error("Missing tools");
       const tool = research.tools.find((item) => item.name === "exa_search")!;
       // SAFETY: This custom tool only uses its params and cancellation signal, not extension context.
-      await tool.execute("tool-1", { query: "AAPL material company news", numResults: 3 }, signal, undefined, {} as ExtensionContext);
+      await tool.execute("tool-1", { query: "AAPL material company news", numResults: 3 }, signal, undefined, {} as ExtensionToolContext);
       const current = research.getEvidence();
       return validateComposedEdition(composedEdition(current), current, preferences);
     });

@@ -3,8 +3,10 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
+  getCurrentSystemPrompt,
+  getCurrentTools,
   InMemoryCredentialStore,
-  type Context,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { TradingBrokerService } from "../src/broker/trading-broker.js";
@@ -62,12 +64,12 @@ describe("Pi web chat Robinhood session", () => {
     const open = vi.spyOn(chat.broker, "openRunSession")
       .mockResolvedValueOnce(first)
       .mockResolvedValueOnce(second);
-    const contexts: Context[] = [];
-    const requestPortfolio = (context: Context) => {
+    const contexts: TranscriptContext[] = [];
+    const requestPortfolio = (context: TranscriptContext) => {
       contexts.push(context);
       return fauxAssistantMessage(fauxToolCall("get_portfolio", {}), { stopReason: "toolUse" });
     };
-    const finish = (context: Context) => {
+    const finish = (context: TranscriptContext) => {
       contexts.push(context);
       return fauxAssistantMessage("Done.");
     };
@@ -78,8 +80,8 @@ describe("Pi web chat Robinhood session", () => {
 
     expect(open).toHaveBeenCalledTimes(2);
     expect(open).toHaveBeenCalledWith(runRequest.actorId, expect.any(AbortSignal));
-    expect(contexts[0]?.tools?.map((tool) => tool.name).sort()).toEqual(["get_portfolio", "propose_order"]);
-    expect(contexts[0]?.systemPrompt).toContain("get_portfolio");
+    expect(getCurrentTools(contexts[0]?.messages ?? []).map((tool) => tool.name).sort()).toEqual(["get_portfolio", "propose_order"]);
+    expect(getCurrentSystemPrompt(contexts[0]?.messages ?? [])).toContain("get_portfolio");
     expect(first.session.callTool).toHaveBeenCalledWith("get_portfolio", {}, expect.any(AbortSignal));
     expect(first.session.close).toHaveBeenCalledOnce();
     expect(second.session.close).toHaveBeenCalledOnce();
@@ -115,8 +117,8 @@ describe("Pi web chat Robinhood session", () => {
       .mockResolvedValueOnce(other)
       .mockRejectedValueOnce(new Error("private-error-text"))
       .mockResolvedValueOnce({ status: "reauth_required", reason: "token_expired" });
-    const contexts: Context[] = [];
-    const finish = (context: Context) => {
+    const contexts: TranscriptContext[] = [];
+    const finish = (context: TranscriptContext) => {
       contexts.push(context);
       return fauxAssistantMessage("Done.");
     };
@@ -130,10 +132,10 @@ describe("Pi web chat Robinhood session", () => {
     expect(other.session.callTool).not.toHaveBeenCalled();
     expect(contexts).toHaveLength(3);
     for (const context of contexts) {
-      expect(context.tools?.map((tool) => tool.name)).toEqual(["propose_order"]);
+      expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual(["propose_order"]);
     }
-    expect(contexts[1]?.systemPrompt).toContain("temporarily unavailable");
-    expect(contexts[2]?.systemPrompt).toContain("re-authentication");
+    expect(getCurrentSystemPrompt(contexts[1]?.messages ?? [])).toContain("temporarily unavailable");
+    expect(getCurrentSystemPrompt(contexts[2]?.messages ?? [])).toContain("re-authentication");
     expect(JSON.stringify(contexts)).not.toContain("private-error-text");
   });
 
@@ -152,5 +154,47 @@ describe("Pi web chat Robinhood session", () => {
     expect(opened.session.close).toHaveBeenCalledOnce();
     expect(chat.events).toEqual([{ type: "canceled" }]);
     expect(chat.model.state.callCount).toBe(0);
+  });
+
+  it("defaults web chat runs to gpt-6.3-astra with high reasoning and default service tier", async () => {
+    const config = loadConfig({
+      NODE_ENV: "test",
+      SERVICE_SHARED_SECRET: "a-secure-service-secret-with-32-chars",
+      PI_DISCORD_SHARED_SECRET: "an-independent-discord-secret-with-32-chars",
+      CONVEX_SITE_URL: "http://convex.internal/http",
+    });
+    const broker = new TradingBrokerService(config);
+    const credentials = new InMemoryCredentialStore();
+    await credentials.modify("openai-codex", async () => ({
+      type: "oauth",
+      access: "offline.test.token",
+      refresh: "offline-refresh",
+      expires: Date.now() + 3_600_000,
+    }));
+    const runtime = await ModelRuntime.create({
+      credentials,
+      modelsPath: null,
+      refreshOnCreate: false,
+      allowModelNetwork: false,
+    });
+    const astra63 = runtime.getModel("openai-codex", "gpt-6.3-astra");
+    if (!astra63) throw new Error("Expected native gpt-6.3-astra model in Pi catalog.");
+    let capturedPayload: Promise<unknown> | undefined;
+    const streamSpy = vi.spyOn(runtime, "streamSimple").mockImplementation((model, _context, options) => {
+      capturedPayload = Promise.resolve(options?.onPayload?.({ model: model.id, input: [] }, model));
+      expect(options).toMatchObject({ reasoning: "high", serviceTier: "default" });
+      throw new Error("offline-chat-tier-check");
+    });
+    const codex = new CodexRuntime("unused");
+    vi.spyOn(codex, "get").mockResolvedValue(runtime);
+    const requireModel = vi.spyOn(codex, "requireModel").mockResolvedValue(astra63);
+    const executor = createPiExecutor(config, broker, codex);
+    await executor.initialize();
+    const events: PiEvent[] = [];
+    await executor.execute(runRequest, async (event) => { events.push(event); }, new AbortController().signal);
+    await executor.dispose();
+    expect(requireModel).toHaveBeenCalledWith("gpt-6.3-astra");
+    expect(streamSpy).toHaveBeenCalledOnce();
+    await expect(capturedPayload).resolves.toMatchObject({ model: "gpt-6.3-astra", service_tier: "default" });
   });
 });
