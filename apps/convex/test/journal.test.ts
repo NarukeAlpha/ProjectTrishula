@@ -376,9 +376,10 @@ function createJournalHarness() {
   ]);
 
   const actionCtxForUser = (subject: string | null): ActionCtx => {
-    // SAFETY: Test harness implements auth, storage, runQuery, and runMutation for registered journal actions and HTTP endpoints.
+    // SAFETY: The harness implements the scheduler, auth, storage, and database calls used by journal actions.
     return ({
       storage,
+      scheduler,
       auth: {
         getUserIdentity: async () => (subject === null ? null : { subject }),
       },
@@ -1252,6 +1253,67 @@ describe("journalExecutionRequest routing and redirect protection", () => {
 });
 
 describe("chat run lifecycle, timeouts, error recovery, and bounded history", () => {
+  it("retries a refused connection with the same pending run after the worker wakes", async () => {
+    const h = createJournalHarness();
+    const { runStableId } = await h.startActiveRunFor(USER_A);
+    const request = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("tcp connect error: Connection refused (os error 111)"))
+      .mockResolvedValueOnce(Response.json({ accepted: true, runId: runStableId }, { status: 202 }));
+
+    await invokeHandler(startRun, h.actionCtx, { ownerId: USER_A, runStableId });
+    expect(h.tableRows("journalChatRuns")[0]?.status).toBe("pending");
+    const retry = h.scheduled.at(-1)!;
+    expect(retry).toEqual({
+      name: "journal_dispatch:startRun",
+      delayMs: 1_000,
+      args: { ownerId: USER_A, runStableId, attempt: 1 },
+    });
+    await expect(invokeHandler(startRun, h.actionCtx, retry.args)).resolves.toEqual({ dispatched: true });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(h.tableRows("journalChatRuns")).toMatchObject([{ stableId: runStableId, status: "running" }]);
+    expect(h.tableRows("journalChatMessages")).toHaveLength(2);
+  });
+
+  it("skips a scheduled retry if the user canceled while the worker was waking", async () => {
+    const h = createJournalHarness();
+    const { runStableId } = await h.startActiveRunFor(USER_A);
+    const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED"));
+    await invokeHandler(startRun, h.actionCtx, { ownerId: USER_A, runStableId });
+    const retry = h.scheduled.at(-1)!;
+    await invokeHandler(cancelActiveRun, h.ctxForUser(USER_A), {});
+    await invokeHandler(startRun, h.actionCtx, retry.args);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(h.tableRows("journalChatRuns")[0]?.status).toBe("canceled");
+  });
+
+  it("bounds cold start retries and fails without exposing the worker address", async () => {
+    const h = createJournalHarness();
+    await h.startActiveRunFor(USER_A);
+    const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error("error sending request for url (http://private.internal): Connection refused"),
+    );
+    for (const delay of [0, 1_000, 2_000, 4_000, 8_000]) {
+      const attempt = h.scheduled.find(item => item.delayMs === delay)!;
+      expect(attempt.name).toBe("journal_dispatch:startRun");
+      await invokeHandler(startRun, h.actionCtx, attempt.args);
+    }
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(h.scheduled).toHaveLength(6); // Five starts and the original expiry.
+    expect(h.tableRows("journalChatMessages").at(-1)).toMatchObject({
+      status: "failed",
+      error: "The journal assistant is unavailable. Please try again.",
+    });
+  });
+
+  it("does not replay a request when delivery is uncertain", async () => {
+    const h = createJournalHarness();
+    const { runStableId } = await h.startActiveRunFor(USER_A);
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Connection reset by peer"));
+    await invokeHandler(startRun, h.actionCtx, { ownerId: USER_A, runStableId });
+    expect(h.scheduled).toHaveLength(2);
+    expect(h.tableRows("journalChatRuns")[0]?.status).toBe("failed");
+  });
+
   it("mints runToken on dispatch, validates 202 response, handles progress/complete, and bounds chat list/clear", async () => {
     const h = createJournalHarness();
     const ctxA = h.ctxForUser(USER_A);
