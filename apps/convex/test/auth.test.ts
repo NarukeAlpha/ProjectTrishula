@@ -114,4 +114,38 @@ describe("WorkOS JWT providers", () => {
   ])("rejects an invalid issuer host %s", async (hostname) => {
     await expect(providers(hostname)).rejects.toThrow("WORKOS_API_HOSTNAME");
   });
+
+  it("falls back to default issuers when Convex throws on an unset WORKOS_API_HOSTNAME", async () => {
+    vi.resetModules();
+    const originalEnv = process.env;
+    const strictEnv = {
+      WORKOS_CLIENT_ID: "client_01HWORKOSCLIENT",
+      get WORKOS_API_HOSTNAME(): string {
+        throw new Error(
+          "Environment variable WORKOS_API_HOSTNAME is used in auth config file but its value was not set",
+        );
+      },
+    };
+    Object.defineProperty(process, "env", { value: strictEnv, configurable: true });
+    try {
+      const { default: config } = await import("../convex/auth.config.js");
+      expect(config.providers).toEqual([
+        {
+          type: "customJwt",
+          issuer: "https://api.workos.com/",
+          algorithm: "RS256",
+          jwks: "https://api.workos.com/sso/jwks/client_01HWORKOSCLIENT",
+          applicationID: "client_01HWORKOSCLIENT",
+        },
+        {
+          type: "customJwt",
+          issuer: "https://api.workos.com/user_management/client_01HWORKOSCLIENT",
+          algorithm: "RS256",
+          jwks: "https://api.workos.com/sso/jwks/client_01HWORKOSCLIENT",
+        },
+      ]);
+    } finally {
+      Object.defineProperty(process, "env", { value: originalEnv, configurable: true });
+    }
+  });
 });

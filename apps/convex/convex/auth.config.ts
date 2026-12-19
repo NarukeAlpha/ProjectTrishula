@@ -6,7 +6,16 @@ if (!clientId) {
   throw new Error("WORKOS_CLIENT_ID is required.");
 }
 
-const apiHostname = process.env.WORKOS_API_HOSTNAME?.trim().toLowerCase();
+function readOptionalWorkosApiHostname(): string | undefined {
+  // Convex wraps process.env in auth.config.ts with a strict proxy that throws on unset keys.
+  try {
+    return process.env.WORKOS_API_HOSTNAME?.trim().toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+const apiHostname = readOptionalWorkosApiHostname();
 const hosts = ["api.workos.com"];
 if (apiHostname && apiHostname !== hosts[0]) {
   const hostnamePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;

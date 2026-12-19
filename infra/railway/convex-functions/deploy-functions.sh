@@ -67,6 +67,12 @@ if [ -n "${EXECUTION_BASE_URL:-}" ]; then
   }
 fi
 
+WORKOS_API_HOSTNAME="${WORKOS_API_HOSTNAME:-api.workos.com}"
+sync_function_variable WORKOS_API_HOSTNAME || {
+  printf 'Convex function environment sync failed for WORKOS_API_HOSTNAME.\n' >&2
+  exit 1
+}
+
 deployment_log="$(mktemp)"
 trap 'rm -f "$deployment_log"; unset CONVEX_SELF_HOSTED_ADMIN_KEY CONVEX_INSTANCE_SECRET' EXIT
 if ! npm run convex:deploy -- \
