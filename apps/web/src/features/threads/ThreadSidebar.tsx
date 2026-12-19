@@ -1,4 +1,4 @@
-import { usePaginatedQuery } from "convex/react";
+import { useSessionPaginatedQuery } from "../../convex/sessionQueries";
 import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useCommands } from "../../commands/useCommands";
@@ -33,7 +33,7 @@ export function ThreadSidebar({
   const navigate = useNavigate();
   const { archiveThread, renameThread } = useCommands();
   const [busyId, setBusyId] = useState<string | null>(null);
-  const { results, status, loadMore } = usePaginatedQuery(
+  const { results, status, loadMore } = useSessionPaginatedQuery(
     publicApi.threads.list,
     {},
     { initialNumItems: 30 },

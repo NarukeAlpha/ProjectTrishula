@@ -64,6 +64,12 @@ Optional variables:
 
 All values above are public. Never add a WorkOS API key, Convex administrative key, Pi URL, service secret, Discord bot token, Discord client secret, model credential, or brokerage credential.
 
+## Session refresh
+
+For the default WorkOS API or a cross-site host, AuthKit stores refresh tokens in `localStorage` so refresh works when browsers block third-party cookies. Scripts running on the page can read those tokens. Prefer a verified, same-site [WorkOS Authentication API domain](https://workos.com/docs/custom-domains/auth-api) to use HttpOnly cookies.
+
+For example, with the app on `nasdaquistan.app`, set `WORKOS_API_HOSTNAME=auth.nasdaquistan.app` in the Convex deployment environment and deploy the functions first. Convex will accept both the custom and default issuers. Then set `PUBLIC_WORKOS_API_HOSTNAME` on the web service to the same hostname. Switching storage modes can require a one-time sign-in.
+
 ## Public Convex contract
 
 `src/convex/functions.ts` uses typed public string references. The Discord surface expects:

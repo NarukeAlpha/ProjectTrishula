@@ -1,4 +1,5 @@
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useMutation } from "convex/react";
+import { useSessionQuery } from "../../convex/sessionQueries";
 import { useEffect, useState, type ReactNode } from "react";
 import { publicApi } from "../../convex/functions";
 import { RobinhoodMcpPanel } from "../trading/RobinhoodMcpPanel";
@@ -41,7 +42,7 @@ function isWideViewport(): boolean {
 function useConvexChartUrls(
   args: { imageKeys: string[] } | "skip",
 ): Record<string, string> | undefined {
-  return useQuery(publicApi.journal.getChartUrls, args);
+  return useSessionQuery(publicApi.journal.getChartUrls, args);
 }
 
 export interface JournalWorkspaceHandlers {
@@ -374,8 +375,8 @@ export function JournalWorkspaceView({
 }
 
 export function JournalPage() {
-  const diary = useQuery(publicApi.journal.getDiary, {});
-  const chatMessages = useQuery(publicApi.journal.listChatMessages, {
+  const diary = useSessionQuery(publicApi.journal.getDiary, {});
+  const chatMessages = useSessionQuery(publicApi.journal.listChatMessages, {
     limit: 100,
   });
 

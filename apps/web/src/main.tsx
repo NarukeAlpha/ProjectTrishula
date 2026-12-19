@@ -1,11 +1,10 @@
-import { AuthKitProvider } from "@workos-inc/authkit-react";
 import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./app/App";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
+import { SessionProvider } from "./app/SessionProvider";
 import { getRuntimeConfig } from "./config/runtime";
-import { ConvexSessionProvider } from "./convex/client";
 import "./styles.css";
 
 const DemoApp = lazy(() =>
@@ -19,38 +18,25 @@ try {
   const config = getRuntimeConfig();
   document.title = config.applicationName;
   const application = config.demoMode ? (
-    <BrowserRouter>
-      <Suspense
-        fallback={
-          <main className="auth-stage" role="status">
-            Loading Project Trishula…
-          </main>
-        }
-      >
-        <DemoApp config={config} />
-      </Suspense>
-    </BrowserRouter>
-  ) : (
-    <AuthKitProvider
-      clientId={config.workosClientId}
-      redirectUri={config.workosRedirectUri}
-      onRefreshFailure={({ signIn }) => {
-        void signIn();
-      }}
-      {...(config.workosApiHostname
-        ? { apiHostname: config.workosApiHostname }
-        : {})}
+    <Suspense
+      fallback={
+        <main className="auth-stage" role="status">
+          Loading Project Trishula…
+        </main>
+      }
     >
-      <ConvexSessionProvider config={config}>
-        <BrowserRouter>
-          <App config={config} />
-        </BrowserRouter>
-      </ConvexSessionProvider>
-    </AuthKitProvider>
+      <DemoApp config={config} />
+    </Suspense>
+  ) : (
+    <SessionProvider config={config}>
+      <App config={config} />
+    </SessionProvider>
   );
   createRoot(rootElement).render(
     <StrictMode>
-      <AppErrorBoundary>{application}</AppErrorBoundary>
+      <AppErrorBoundary>
+        <BrowserRouter>{application}</BrowserRouter>
+      </AppErrorBoundary>
     </StrictMode>,
   );
 } catch (error) {

@@ -1,10 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UserIdentity } from "convex/server";
 import { actorFromIdentity, requireAllowedWorkosUserId } from "../convex/lib/auth.js";
 
 const allowedUserId = "user_01HWORKOSALLOWED";
 const originalAllowedUserIds = process.env.WORKOS_ALLOWED_USER_IDS;
-const originalClientId = process.env.WORKOS_CLIENT_ID;
 
 function identity(subject = allowedUserId): UserIdentity {
   return {
@@ -17,10 +16,9 @@ function identity(subject = allowedUserId): UserIdentity {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (originalAllowedUserIds === undefined) delete process.env.WORKOS_ALLOWED_USER_IDS;
   else process.env.WORKOS_ALLOWED_USER_IDS = originalAllowedUserIds;
-  if (originalClientId === undefined) delete process.env.WORKOS_CLIENT_ID;
-  else process.env.WORKOS_CLIENT_ID = originalClientId;
 });
 
 describe("WorkOS public-function authorization", () => {
@@ -56,11 +54,19 @@ describe("WorkOS public-function authorization", () => {
     expect(requireAllowedWorkosUserId(allowedUserId)).toBe(allowedUserId);
     expect(() => requireAllowedWorkosUserId("user_01NOTALLOWED")).toThrow("not allowed");
   });
+});
 
-  it("uses the official WorkOS custom-JWT issuers, JWKS, and audience", async () => {
-    process.env.WORKOS_CLIENT_ID = "client_01HWORKOSCLIENT";
+describe("WorkOS JWT providers", () => {
+  async function providers(hostname?: string) {
+    vi.resetModules();
+    vi.stubEnv("WORKOS_CLIENT_ID", "client_01HWORKOSCLIENT");
+    vi.stubEnv("WORKOS_API_HOSTNAME", hostname);
     const { default: config } = await import("../convex/auth.config.js");
-    expect(config.providers).toEqual([
+    return config.providers;
+  }
+
+  it.each([undefined, "", " API.WORKOS.COM "])("uses only the default issuers for %s", async (hostname) => {
+    expect(await providers(hostname)).toEqual([
       {
         type: "customJwt",
         issuer: "https://api.workos.com/",
@@ -75,5 +81,37 @@ describe("WorkOS public-function authorization", () => {
         jwks: "https://api.workos.com/sso/jwks/client_01HWORKOSCLIENT",
       },
     ]);
+  });
+
+  it("keeps existing sessions valid while accepting both custom issuers", async () => {
+    const defaults = await providers();
+    const base = "https://auth.nasdaquistan.app";
+    const jwks = `${base}/sso/jwks/client_01HWORKOSCLIENT`;
+    expect(await providers(" Auth.Nasdaquistan.App ")).toEqual([
+      ...defaults,
+      {
+        type: "customJwt",
+        issuer: `${base}/`,
+        algorithm: "RS256",
+        jwks,
+        applicationID: "client_01HWORKOSCLIENT",
+      },
+      {
+        type: "customJwt",
+        issuer: `${base}/user_management/client_01HWORKOSCLIENT`,
+        algorithm: "RS256",
+        jwks,
+      },
+    ]);
+  });
+
+  it.each([
+    "https://auth.example.com",
+    "auth.example.com/path",
+    "auth.example.com:443",
+    "auth..example.com",
+    "auth.example.com@evil.com",
+  ])("rejects an invalid issuer host %s", async (hostname) => {
+    await expect(providers(hostname)).rejects.toThrow("WORKOS_API_HOSTNAME");
   });
 });

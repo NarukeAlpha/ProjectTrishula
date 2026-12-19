@@ -1,4 +1,5 @@
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useMutation } from "convex/react";
+import { useSessionQuery } from "../../convex/sessionQueries";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { publicApi } from "../../convex/functions";
 import { toTradingDashboardModel, type TradingDashboardModel } from "./model";
@@ -28,7 +29,7 @@ export interface TradingController {
 }
 
 export function useTrading(): TradingController {
-  const dashboardResult = useQuery(publicApi.trading.getDashboard, {});
+  const dashboardResult = useSessionQuery(publicApi.trading.getDashboard, {});
   const startConnection = useAction(publicApi.trading.startRobinhoodConnection);
   const completeConnection = useAction(
     publicApi.trading.completeRobinhoodConnection,
