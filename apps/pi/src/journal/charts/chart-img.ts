@@ -22,6 +22,8 @@ export const CHART_IMG_LAYOUT_ENDPOINT_PREFIX =
 
 export const DEFAULT_CHART_WIDTH = 1_200;
 export const DEFAULT_CHART_HEIGHT = 750;
+export const BASIC_CHART_WIDTH = 800;
+export const BASIC_CHART_HEIGHT = 600;
 export const DEFAULT_CHART_TIMEZONE = "America/New_York";
 export const DEFAULT_CHART_TIMEOUT_MS = 30_000;
 export const DEFAULT_CHART_RATE_LIMIT_MS = 1_000;
@@ -177,6 +179,44 @@ export interface ChartImgProviderOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
+export interface ChartDimensions {
+  width: number;
+  height: number;
+}
+
+export function defaultDimensionsForPlan(plan: ChartImgPlan): ChartDimensions {
+  if (plan === "basic") {
+    return { width: BASIC_CHART_WIDTH, height: BASIC_CHART_HEIGHT };
+  }
+  return { width: DEFAULT_CHART_WIDTH, height: DEFAULT_CHART_HEIGHT };
+}
+
+export function maxDimensionsForPlan(plan: ChartImgPlan): ChartDimensions {
+  switch (plan) {
+    case "basic":
+      return { width: BASIC_CHART_WIDTH, height: BASIC_CHART_HEIGHT };
+    case "pro":
+      return { width: 1_920, height: 1_080 };
+    case "mega":
+      return { width: 1_920, height: 1_600 };
+    case "ultra":
+      return { width: 2_048, height: 1_600 };
+  }
+}
+
+export function resolveChartDimensions(
+  plan: ChartImgPlan,
+  requestedWidth?: number,
+  requestedHeight?: number,
+): ChartDimensions {
+  const defaults = defaultDimensionsForPlan(plan);
+  const limits = maxDimensionsForPlan(plan);
+  return {
+    width: Math.min(requestedWidth ?? defaults.width, limits.width),
+    height: Math.min(requestedHeight ?? defaults.height, limits.height),
+  };
+}
+
 export function maxStudiesForPlan(plan: ChartImgPlan): number {
   switch (plan) {
     case "basic":
@@ -209,34 +249,35 @@ export function resolveChartPreset(interval: ChartInterval, explicit?: ChartPres
 }
 
 const VOLUME_STUDY: ChartImgStudy = { name: "Volume" };
+// CHART-IMG v2 validates study override colors as compact rgb(r,g,b) without spaces.
 const SMA_9_STUDY: ChartImgStudy = {
   name: "Moving Average",
   input: { length: 9 },
-  override: { "Plot.color": "#BA68C8", "Plot.linewidth": 1 },
+  override: { "Plot.color": "rgb(186,104,200)", "Plot.linewidth": 1 },
 };
 const SMA_20_STUDY: ChartImgStudy = {
   name: "Moving Average",
   input: { length: 20 },
-  override: { "Plot.color": "#4DD0E1", "Plot.linewidth": 1 },
+  override: { "Plot.color": "rgb(77,208,225)", "Plot.linewidth": 1 },
 };
 const SMA_50_STUDY: ChartImgStudy = {
   name: "Moving Average",
   input: { length: 50 },
-  override: { "Plot.color": "#D32F2F", "Plot.linewidth": 2 },
+  override: { "Plot.color": "rgb(211,47,47)", "Plot.linewidth": 2 },
 };
 const VWMA_90_STUDY: ChartImgStudy = {
   name: "VWMA",
   input: { in_0: 90 },
-  override: { "Plot.color": "#FBC02D", "Plot.linewidth": 1 },
+  override: { "Plot.color": "rgb(251,192,45)", "Plot.linewidth": 1 },
 };
 const VWMA_180_STUDY: ChartImgStudy = {
   name: "VWMA",
   input: { in_0: 180 },
-  override: { "Plot.color": "#FF5252", "Plot.linewidth": 2 },
+  override: { "Plot.color": "rgb(255,82,82)", "Plot.linewidth": 2 },
 };
 const VWAP_STUDY: ChartImgStudy = {
   name: "VWAP",
-  override: { "VWAP.color": "#FFEB3B", "VWAP.linewidth": 2 },
+  override: { "VWAP.color": "rgb(255,235,59)", "VWAP.linewidth": 2 },
 };
 const RSI_14_STUDY: ChartImgStudy = {
   name: "Relative Strength Index",
@@ -329,11 +370,12 @@ export function buildAdvancedChartPayload(
   const symbol = normalizeTradingViewSymbol(request.symbol);
   const preset = resolveChartPreset(request.interval, request.preset);
   const range = buildRange(request.from, request.to);
+  const dimensions = resolveChartDimensions(plan, request.width, request.height);
   const payload: ChartImgAdvancedPayload = {
     symbol,
     interval: request.interval,
-    width: request.width ?? DEFAULT_CHART_WIDTH,
-    height: request.height ?? DEFAULT_CHART_HEIGHT,
+    width: dimensions.width,
+    height: dimensions.height,
     style: "candle",
     theme: "dark",
     scale: "regular",
@@ -357,13 +399,17 @@ export function buildAdvancedChartPayload(
   return payload;
 }
 
-export function buildSavedLayoutPayload(request: ChartCaptureRequest): ChartImgLayoutPayload {
+export function buildSavedLayoutPayload(
+  request: ChartCaptureRequest,
+  plan: ChartImgPlan = DEFAULT_CHART_PLAN,
+): ChartImgLayoutPayload {
   const symbol = normalizeTradingViewSymbol(request.symbol);
+  const dimensions = resolveChartDimensions(plan, request.width, request.height);
   const payload: ChartImgLayoutPayload = {
     symbol,
     interval: request.interval,
-    width: request.width ?? DEFAULT_CHART_WIDTH,
-    height: request.height ?? DEFAULT_CHART_HEIGHT,
+    width: dimensions.width,
+    height: dimensions.height,
     format: request.format ?? "png",
   };
   if (request.session !== undefined) payload.session = request.session;
@@ -459,7 +505,7 @@ export class ChartImgProvider implements ChartProvider {
         );
       }
       endpoint = `${CHART_IMG_LAYOUT_ENDPOINT_PREFIX}${encodeURIComponent(layoutId)}`;
-      body = buildSavedLayoutPayload(request);
+      body = buildSavedLayoutPayload(request, this.plan);
     } else {
       endpoint = CHART_IMG_ADVANCED_ENDPOINT;
       body = buildAdvancedChartPayload(request, this.plan);
