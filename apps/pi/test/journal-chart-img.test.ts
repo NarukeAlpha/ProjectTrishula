@@ -5,6 +5,7 @@ import {
   ChartImgProvider,
   ChartProviderError,
   buildAdvancedChartPayload,
+  buildSavedLayoutPayload,
   normalizeTradingViewSymbol,
 } from "../src/journal/charts/index.js";
 
@@ -75,13 +76,36 @@ describe("ChartImgProvider", () => {
     expect(normalizeTradingViewSymbol("customtkr")).toBe("CUSTOMTKR");
   });
 
-  it("sizes studies per CHART_IMG_PLAN (basic=3, pro=5 default, mega/ultra=full stack with VWMA in_0)", () => {
+  it("sizes studies, compact rgb colors, and dimensions per CHART_IMG_PLAN", () => {
     const basicPayload = buildAdvancedChartPayload({ symbol: "QQQ", interval: "5m" }, "basic");
+    expect(basicPayload.width).toBe(800);
+    expect(basicPayload.height).toBe(600);
     expect(basicPayload.studies).toEqual([
       { name: "Volume" },
-      { name: "VWAP", override: { "VWAP.color": "#FFEB3B", "VWAP.linewidth": 2 } },
+      { name: "VWAP", override: { "VWAP.color": "rgb(255,235,59)", "VWAP.linewidth": 2 } },
       { name: "Relative Strength Index", input: { length: 14, smoothingLine: "SMA", smoothingLength: 14 } },
     ]);
+
+    const basicClamped = buildAdvancedChartPayload(
+      { symbol: "QQQ", interval: "5m", width: 1_200, height: 750 },
+      "basic",
+    );
+    expect(basicClamped.width).toBe(800);
+    expect(basicClamped.height).toBe(600);
+
+    const basicSmaller = buildAdvancedChartPayload(
+      { symbol: "QQQ", interval: "5m", width: 640, height: 480 },
+      "basic",
+    );
+    expect(basicSmaller.width).toBe(640);
+    expect(basicSmaller.height).toBe(480);
+
+    const basicSavedLayout = buildSavedLayoutPayload(
+      { symbol: "SPX", interval: "5m", width: 1_200, height: 750 },
+      "basic",
+    );
+    expect(basicSavedLayout.width).toBe(800);
+    expect(basicSavedLayout.height).toBe(600);
 
     const proIntraday = buildAdvancedChartPayload({
       symbol: "QQQ",
@@ -104,11 +128,18 @@ describe("ChartImgProvider", () => {
     });
     expect(proIntraday.studies).toEqual([
       { name: "Volume" },
-      { name: "Moving Average", input: { length: 9 }, override: { "Plot.color": "#BA68C8", "Plot.linewidth": 1 } },
-      { name: "Moving Average", input: { length: 20 }, override: { "Plot.color": "#4DD0E1", "Plot.linewidth": 1 } },
-      { name: "VWAP", override: { "VWAP.color": "#FFEB3B", "VWAP.linewidth": 2 } },
+      { name: "Moving Average", input: { length: 9 }, override: { "Plot.color": "rgb(186,104,200)", "Plot.linewidth": 1 } },
+      { name: "Moving Average", input: { length: 20 }, override: { "Plot.color": "rgb(77,208,225)", "Plot.linewidth": 1 } },
+      { name: "VWAP", override: { "VWAP.color": "rgb(255,235,59)", "VWAP.linewidth": 2 } },
       { name: "Relative Strength Index", input: { length: 14, smoothingLine: "SMA", smoothingLength: 14 } },
     ]);
+
+    const proClamped = buildAdvancedChartPayload(
+      { symbol: "QQQ", interval: "5m", width: 2_400, height: 1_600 },
+      "pro",
+    );
+    expect(proClamped.width).toBe(1_920);
+    expect(proClamped.height).toBe(1_080);
 
     const proSpot = buildAdvancedChartPayload({ symbol: "NVDA", interval: "1D" }, "pro");
     expect(proSpot.studies).toHaveLength(5);
@@ -123,15 +154,24 @@ describe("ChartImgProvider", () => {
     const megaIntraday = buildAdvancedChartPayload({ symbol: "QQQ", interval: "5m" }, "mega");
     expect(megaIntraday.studies).toEqual([
       { name: "Volume" },
-      { name: "Moving Average", input: { length: 9 }, override: { "Plot.color": "#BA68C8", "Plot.linewidth": 1 } },
-      { name: "Moving Average", input: { length: 20 }, override: { "Plot.color": "#4DD0E1", "Plot.linewidth": 1 } },
-      { name: "Moving Average", input: { length: 50 }, override: { "Plot.color": "#D32F2F", "Plot.linewidth": 2 } },
-      { name: "VWMA", input: { in_0: 90 }, override: { "Plot.color": "#FBC02D", "Plot.linewidth": 1 } },
-      { name: "VWMA", input: { in_0: 180 }, override: { "Plot.color": "#FF5252", "Plot.linewidth": 2 } },
-      { name: "VWAP", override: { "VWAP.color": "#FFEB3B", "VWAP.linewidth": 2 } },
+      { name: "Moving Average", input: { length: 9 }, override: { "Plot.color": "rgb(186,104,200)", "Plot.linewidth": 1 } },
+      { name: "Moving Average", input: { length: 20 }, override: { "Plot.color": "rgb(77,208,225)", "Plot.linewidth": 1 } },
+      { name: "Moving Average", input: { length: 50 }, override: { "Plot.color": "rgb(211,47,47)", "Plot.linewidth": 2 } },
+      { name: "VWMA", input: { in_0: 90 }, override: { "Plot.color": "rgb(251,192,45)", "Plot.linewidth": 1 } },
+      { name: "VWMA", input: { in_0: 180 }, override: { "Plot.color": "rgb(255,82,82)", "Plot.linewidth": 2 } },
+      { name: "VWAP", override: { "VWAP.color": "rgb(255,235,59)", "VWAP.linewidth": 2 } },
       { name: "Relative Strength Index", input: { length: 14, smoothingLine: "SMA", smoothingLength: 14 } },
       { name: "Volume Profile Visible Range" },
     ]);
+
+    // Every study color override must use compact rgb(r,g,b) without spaces for CHART-IMG v2 validation.
+    for (const study of megaIntraday.studies) {
+      for (const [key, value] of Object.entries(study.override ?? {})) {
+        if (key.endsWith(".color")) {
+          expect(value).toMatch(/^rgb\(\d{1,3},\d{1,3},\d{1,3}\)$/);
+        }
+      }
+    }
 
     const ultraSpot = buildAdvancedChartPayload({ symbol: "NASDAQ:NVDA", interval: "1D" }, "ultra");
     expect(ultraSpot.studies.map((study) => study.name)).toEqual([
@@ -143,6 +183,50 @@ describe("ChartImgProvider", () => {
       "VWMA",
       "Relative Strength Index",
     ]);
+  });
+
+  it("caps basic-plan ChartImgProvider requests to 800x600 on both Advanced Chart and Saved Layout endpoints", async () => {
+    const fetchSpy = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(imageResponse(makePngBytes(800, 600), "image/png"))
+      .mockResolvedValueOnce(imageResponse(makePngBytes(800, 600), "image/png"));
+
+    const provider = new ChartImgProvider({
+      apiKey: "test-chart-img-key",
+      plan: "basic",
+      fetch: fetchSpy,
+      rateLimitMs: 0,
+    });
+
+    const advanced = await provider.captureChart({
+      symbol: "QQQ",
+      interval: "5m",
+      width: 1_200,
+      height: 750,
+    });
+    expect(advanced.width).toBe(800);
+    expect(advanced.height).toBe(600);
+
+    const saved = await provider.captureChart({
+      symbol: "SPX",
+      interval: "5m",
+      useSavedLayout: true,
+      layoutId: "myLayout_123",
+    });
+    expect(saved.width).toBe(800);
+    expect(saved.height).toBe(600);
+
+    const advancedBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    expect(advancedBody).toMatchObject({ width: 800, height: 600 });
+    expect(advancedBody.studies).toHaveLength(3);
+
+    const savedBody = JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body));
+    expect(savedBody).toEqual({
+      symbol: "SP:SPX",
+      interval: "5m",
+      width: 800,
+      height: 600,
+      format: "png",
+    });
   });
 
   it("enforces paired from/to, 400x300 minimum dimensions, and routes dated captures to Advanced Chart", async () => {
