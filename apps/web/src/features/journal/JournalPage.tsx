@@ -138,6 +138,14 @@ export function JournalWorkspaceView({
   const brokerTimeZone =
     diary?.settings.brokerTimeZone ?? DEFAULT_BROKER_TIME_ZONE;
 
+  function logTrade() {
+    setSheet({ kind: "newTrade" });
+  }
+
+  function addLesson() {
+    setSheet({ kind: "newLesson", linkedTradeStableId: null });
+  }
+
   function openTrade(trade: JournalTradeReadModel) {
     if (trade.status === "Closed") {
       setSheet({ kind: "reviewTrade", stableId: trade.stableId });
@@ -181,27 +189,14 @@ export function JournalWorkspaceView({
             </div>
 
             <div className="journal-header-actions">
-              {showTrades ? (
-                <button
-                  type="button"
-                  className="journal-button journal-button--primary"
-                  onClick={() => setSheet({ kind: "newTrade" })}
-                >
-                  <PlusIcon />
-                  <span>Log trade</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="journal-button journal-button--primary"
-                  onClick={() =>
-                    setSheet({ kind: "newLesson", linkedTradeStableId: null })
-                  }
-                >
-                  <PlusIcon />
-                  <span>New lesson</span>
-                </button>
-              )}
+              <button
+                type="button"
+                className="journal-button journal-button--primary"
+                onClick={showTrades ? logTrade : addLesson}
+              >
+                <PlusIcon />
+                <span>{showTrades ? "Log trade" : "New lesson"}</span>
+              </button>
 
               <button
                 type="button"
@@ -250,7 +245,7 @@ export function JournalWorkspaceView({
               trades={trades}
               orderDays={orderDays}
               onOpenTrade={openTrade}
-              onLogTrade={() => setSheet({ kind: "newTrade" })}
+              onLogTrade={logTrade}
             />
           ) : (
             <LessonsView
@@ -258,9 +253,7 @@ export function JournalWorkspaceView({
               trades={trades}
               onOpenLesson={openLesson}
               onOpenTrade={openTrade}
-              onAddLesson={() =>
-                setSheet({ kind: "newLesson", linkedTradeStableId: null })
-              }
+              onAddLesson={addLesson}
             />
           )}
         </div>

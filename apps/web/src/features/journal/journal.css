@@ -276,7 +276,12 @@
 
 .journal-table-wrap,
 .journal-order-table-wrap {
+  position: relative;
   overflow-x: auto;
+}
+
+.journal-ledger-table tbody th {
+  min-width: 10rem;
 }
 
 .journal-ledger-table,

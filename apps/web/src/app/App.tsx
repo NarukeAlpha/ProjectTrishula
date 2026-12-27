@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import {
@@ -102,7 +103,7 @@ export function AppShell({
   sessionBanner,
   renderThreadSidebar,
   renderRecoveryBanner,
-  renderJournalPage,
+  Journal,
   askElement,
   threadElement,
   discordElement,
@@ -118,7 +119,7 @@ export function AppShell({
     onClose: () => void;
   }) => ReactNode;
   renderRecoveryBanner?: (locationKey: string) => ReactNode;
-  renderJournalPage: (section: JournalSection) => ReactNode;
+  Journal: ComponentType<{ section: JournalSection }>;
   askElement: ReactNode;
   threadElement: ReactNode;
   discordElement: ReactNode;
@@ -191,7 +192,17 @@ export function AppShell({
             <Route
               key={section.path}
               path={section.path}
-              element={renderJournalPage(section)}
+              element={
+                <Suspense
+                  fallback={
+                    <main className="workspace-body">
+                      <div className="loading">Loading {section.title}…</div>
+                    </main>
+                  }
+                >
+                  <Journal section={section} />
+                </Suspense>
+              }
             />
           ))}
           <Route path="/ask" element={askElement} />
@@ -255,17 +266,7 @@ function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
       renderRecoveryBanner={(locationKey) => (
         <RecoveryBanner key={locationKey} />
       )}
-      renderJournalPage={(section) => (
-        <Suspense
-          fallback={
-            <main className="workspace-body">
-              <div className="loading">Loading {section.title}…</div>
-            </main>
-          }
-        >
-          <JournalPage section={section} />
-        </Suspense>
-      )}
+      Journal={JournalPage}
       askElement={<AskPage />}
       threadElement={
         <Suspense

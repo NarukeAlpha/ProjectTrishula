@@ -612,7 +612,7 @@ describe("Trading Journal workspace", () => {
             renderThreadSidebar={() => (
               <aside aria-label="Nested thread sidebar">Thread History</aside>
             )}
-            renderJournalPage={(section) => <h1>{section.title}</h1>}
+            Journal={({ section }) => <h1>{section.title}</h1>}
             askElement={<div>Chat View</div>}
             threadElement={<div>Thread View</div>}
             discordElement={<div>Discord View</div>}
