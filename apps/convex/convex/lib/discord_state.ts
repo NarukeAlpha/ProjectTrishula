@@ -1,7 +1,8 @@
 export const DISCORD_CONTEXT_SIZE = 10;
 export const DISCORD_AMBIENT_DEBOUNCE_MS = 10_000;
 export const DISCORD_AMBIENT_COOLDOWN_MS = 120_000;
-export const DISCORD_GATEWAY_HEARTBEAT_TTL_MS = 60_000;
+// The idle gateway checks in every 15 minutes. Active run leases remain independent.
+export const DISCORD_GATEWAY_HEARTBEAT_TTL_MS = 16 * 60_000;
 export const DISCORD_LOOP_LEASE_MS = 120_000;
 export const DISCORD_LOOP_ERROR_RETRY_DELAY_MS = 30_000;
 export const DISCORD_MAX_LOOP_ERROR_ATTEMPTS = 3;

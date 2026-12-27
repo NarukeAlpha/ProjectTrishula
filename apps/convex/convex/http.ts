@@ -39,7 +39,9 @@ const jsonHeaders = {
 const serviceJsonObjectSchema = z.record(z.string(), z.json());
 type ServiceJsonObject = z.infer<typeof serviceJsonObjectSchema>;
 
-const rawRunMetricSchema = z.object({
+// Convex loads the entire HTTP router for each route. Defer the large service
+// validators so a Discord request does not construct unrelated schemas.
+const rawRunMetricSchema = z.lazy(() => z.object({
   provider: z.string().optional(),
   model: z.string().optional(),
   inputTokens: z.number().optional(),
@@ -57,7 +59,7 @@ const rawRunMetricSchema = z.object({
   totalRunDurationMs: z.number().optional(),
   approximateOutputTps: z.number().nullable().optional(),
   outputTokensPerSecond: z.number().optional(),
-}).strict();
+}).strict());
 
 const runMetricSchema = rawRunMetricSchema.transform((value): RunMetrics => {
   const result: RunMetrics = {};
@@ -81,7 +83,7 @@ const runMetricSchema = rawRunMetricSchema.transform((value): RunMetrics => {
   return result;
 });
 
-const rawAssistantPartSchema = z.discriminatedUnion("type", [
+const rawAssistantPartSchema = z.lazy(() => z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }).strict(),
   z.object({
     type: z.literal("tool"),
@@ -98,7 +100,7 @@ const rawAssistantPartSchema = z.discriminatedUnion("type", [
     message: z.string(),
     retryable: z.boolean(),
   }).strict(),
-]);
+]));
 
 const assistantPartSchema = rawAssistantPartSchema.transform((value): AssistantPart => {
   if (value.type === "text") return value;
@@ -128,7 +130,7 @@ const finalAssistantMessageSchema = z.object({
   return result;
 });
 
-const rawPiEventSchema = z.discriminatedUnion("type", [
+const rawPiEventSchema = z.lazy(() => z.discriminatedUnion("type", [
   z.object({ type: z.literal("text_delta"), text: z.string() }).strict(),
   z.object({
     type: z.literal("tool_start"),
@@ -155,7 +157,7 @@ const rawPiEventSchema = z.discriminatedUnion("type", [
     type: z.literal("completed"),
     metrics: runMetricSchema,
   }).strict(),
-]);
+]));
 
 const piEventSchema = rawPiEventSchema.transform((value): PiEvent => {
   if (value.type === "text_delta" || value.type === "canceled" || value.type === "error") {
@@ -211,7 +213,7 @@ const heartbeatSchema = z.object({
   runId: z.string(),
 }).strict();
 
-const rawTradeProposalSchema = z.object({
+const rawTradeProposalSchema = z.lazy(() => z.object({
   ownerId: z.string().trim().min(1),
   proposalId: z.string().trim().min(1),
   threadId: z.string().trim().min(1).optional(),
@@ -230,7 +232,7 @@ const rawTradeProposalSchema = z.object({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   idempotencyKey: z.string().trim().min(1),
   expiresAt: z.number().int().positive(),
-}).strict();
+}).strict());
 
 const credentialVaultOwnerId = z
   .string()
@@ -249,7 +251,7 @@ const credentialVaultRevision = z
   .nonnegative()
   .max(Number.MAX_SAFE_INTEGER);
 
-const credentialVaultEnvelopeSchema = z.object({
+const credentialVaultEnvelopeSchema = z.lazy(() => z.object({
   schemaVersion: z.literal(1),
   actorId: credentialVaultOwnerId,
   provider: z.literal(CREDENTIAL_VAULT_PROVIDER),
@@ -264,7 +266,7 @@ const credentialVaultEnvelopeSchema = z.object({
     (value) => value.trim() === value,
     "Authentication tag must not have surrounding whitespace.",
   ),
-}).strict();
+}).strict());
 
 const credentialVaultGetSchema = z.object({
   schemaVersion: z.literal(1),

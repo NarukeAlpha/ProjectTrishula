@@ -22,7 +22,7 @@ Repository implementation is not production readiness. The Exa, calendar, compos
 4. Pi runs the 12-slot research plan outside every conversation session. It stores each paid Search slot and selected Contents URL as a bounded durable checkpoint and maintains the research lease every 30 seconds.
 5. Pi calculates only from approved structured data. With sufficient market evidence, it composes in one isolated session with no tools, prior conversation, or broker dependency. Otherwise, it produces a visible `Data unavailable` operational edition with no setup scores.
 6. Convex validates the full result against the frozen session, settings, durable evidence, counts, costs, section rules, chart references, and delivery hashes. It materializes immutable Discord parts only after acceptance.
-7. The Discord service polls `/market-research/discord`. It creates a forum post through `ForumChannel.threads.create`, verifies the bot-authored starter, and sends replies in order.
+7. After composition commits, Convex sends an authenticated wake request to the private Discord gateway. Discord claims work through `/market-research/discord`, creates a forum post through `ForumChannel.threads.create`, verifies the bot-authored starter, and sends replies in order. Retry and reconciliation requests also wake the publisher. The existing minute-by-minute recovery job checks for due deliveries and retries missed notifications. Empty queues back off to a 15-minute safety check.
 8. Convex records each Discord acknowledgement. A restart resumes at the first missing part.
 
 The Discord gateway rejects conversational ingress from both the configured newspaper forum and its child threads. The existing conversation and research-log routes remain unchanged.

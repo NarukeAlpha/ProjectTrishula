@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { internal } from "./_generated/api.js";
 import { httpAction } from "./_generated/server.js";
-import { marketResearchCostEventSchema } from "./market_research.js";
+import { marketResearchCostEventSchema } from "./lib/market_research.js";
 import {
   authorizedDiscordGatewayRequest,
   authorizedServiceRequest,
@@ -33,7 +33,7 @@ const leasedEdition = {
   claimToken: id,
 };
 
-export const marketResearchPiRequestSchema = z.discriminatedUnion("operation", [
+export const marketResearchPiRequestSchema = z.lazy(() => z.discriminatedUnion("operation", [
   z.object({
     operation: z.literal("recordExaCostEvent"),
     ownerId: id,
@@ -59,9 +59,9 @@ export const marketResearchPiRequestSchema = z.discriminatedUnion("operation", [
     code: safeError,
     retryable: z.boolean(),
   }).strict(),
-]);
+]));
 
-const discordRequest = z.discriminatedUnion("operation", [
+const discordRequest = z.lazy(() => z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("claimPublication"), ownerId: id, workerId: id }).strict(),
   z.object({
     operation: z.literal("heartbeatPublication"),
@@ -93,7 +93,7 @@ const discordRequest = z.discriminatedUnion("operation", [
     contentHash: hash,
     duplicateIncident: z.boolean().optional(),
   }).strict(),
-]);
+]));
 
 const responseHeaders = {
   "cache-control": "no-store",

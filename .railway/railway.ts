@@ -43,6 +43,7 @@ export default defineRailway(() => {
     deploy: {
       healthcheckPath: "/health",
       healthcheckTimeout: 120,
+      limitOverride: { containers: { cpu: 2, memoryBytes: 3_000_000_000 } },
     },
     replicas: { "us-east4-eqdc4a": 1 },
     env: {
@@ -111,8 +112,10 @@ export default defineRailway(() => {
       watchPatterns: ["/infra/railway/convex-backend/**"],
     },
     deploy: {
+      sleepApplication: true,
       healthcheckPath: "/version",
       healthcheckTimeout: 300,
+      limitOverride: { containers: { cpu: 2, memoryBytes: 2_000_000_000 } },
     },
     replicas: { "us-east4-eqdc4a": 1 },
     env: {
@@ -154,6 +157,7 @@ export default defineRailway(() => {
       watchPatterns: ["/apps/pi/**"],
     },
     deploy: {
+      sleepApplication: true,
       healthcheckPath: "/health",
       healthcheckTimeout: 30,
       restartPolicyMaxRetries: 5,
@@ -182,6 +186,9 @@ export default defineRailway(() => {
       EXA_SEARCH_CONCURRENCY: "2",
       GLOBAL_CONCURRENCY: preserve(),
       HOST: preserve(),
+      JOURNAL_MODEL: preserve(),
+      JOURNAL_REASONING_EFFORT: preserve(),
+      JOURNAL_SERVICE_TIER: preserve(),
       LIVE_TRADING_ENABLED: preserve(),
       MULTI_ACTOR_ENABLED: preserve(),
       MARKET_DATA_PROVIDER_ID: preserve(),
@@ -194,6 +201,7 @@ export default defineRailway(() => {
       PI_CREDENTIAL_KEY_VERSION: preserve(),
       PI_DISCORD_SHARED_SECRET: preserve(),
       PI_MODEL: preserve(),
+      PI_SERVICE_TIER: preserve(),
       PI_MARKET_RESEARCH_MODEL: "gpt-6-astra",
       // Retain retired dashboard values; Discord profiles use TRISHULA_*.
       PI_LUNA_MODEL: preserve(),
@@ -237,8 +245,11 @@ export default defineRailway(() => {
       watchPatterns: ["/apps/convex/**", "/infra/railway/convex-functions/**"],
     },
     deploy: {
+      sleepApplication: true,
       healthcheckPath: "/health",
       healthcheckTimeout: 300,
+      drainingSeconds: 0,
+      overlapSeconds: 0,
       restartPolicyMaxRetries: 3,
     },
     replicas: { "us-east4-eqdc4a": 1 },
@@ -246,6 +257,8 @@ export default defineRailway(() => {
       CONVEX_INSTANCE_NAME: preserve(),
       CONVEX_INSTANCE_SECRET: preserve(),
       CONVEX_SELF_HOSTED_URL: preserve(),
+      DISCORD_GATEWAY_HOST: discord.env.RAILWAY_PRIVATE_DOMAIN,
+      DISCORD_GATEWAY_PORT: discord.env.PORT,
       DISCORD_GATEWAY_SHARED_SECRET: preserve(),
       EXECUTION_BASE_URL: convexBackend.env.EXECUTION_BASE_URL,
       EXECUTION_PRIVATE_DOMAIN_SUFFIX: convexBackend.env.EXECUTION_PRIVATE_DOMAIN_SUFFIX,

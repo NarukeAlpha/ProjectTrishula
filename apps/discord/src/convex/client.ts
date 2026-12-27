@@ -688,6 +688,7 @@ export class ConvexDiscordClient {
   constructor(
     private readonly config: DiscordGatewayConfig,
     private readonly instanceId: string,
+    private readonly onWork?: () => void,
   ) {
     this.endpoint = `${config.convexSiteUrl}/discord`;
   }
@@ -717,7 +718,7 @@ export class ConvexDiscordClient {
     duplicate: boolean;
     sequence: number;
     shouldSchedule: boolean;
-  }> {
+  } | null> {
     const result = await this.request(
       "ingestMessage",
       {
@@ -726,7 +727,16 @@ export class ConvexDiscordClient {
       },
       ingestResponseSchema,
       signal,
-    );
+    ).catch((error: Error) => {
+      // The gateway receives events for all visible channels, including the
+      // newspaper forum. Only these two routing decisions are expected skips.
+      if (
+        error instanceof ConvexDiscordOperationError && error.status === 409
+        && (error.code === "market_research_forum" || error.code === "not_monitored")
+      ) return null;
+      throw error;
+    });
+    if (result && !result.duplicate && !message.isBot) this.onWork?.();
     return result;
   }
 
@@ -1053,6 +1063,7 @@ export class ConvexDiscordClient {
       completeLoopResponseSchema,
       signal,
     );
+    if (result.status !== "idle" || result.recheckAccepted) this.onWork?.();
     return {
       status: result.status,
       pendingMessageCount: result.pendingMessageCount,
@@ -1075,6 +1086,8 @@ export class ConvexDiscordClient {
           leaseToken: input.fence.leaseToken,
           eligibleHumanRevision: input.fence.eligibleHumanRevision,
         };
+    // A network timeout can lose the response after Convex commits the reply.
+    // Check the fenced outbox in either case, even if a long run went quiet.
     const result = await this.request(
       "enqueueReply",
       {
@@ -1096,7 +1109,7 @@ export class ConvexDiscordClient {
       },
       enqueueResponseSchema,
       signal,
-    );
+    ).finally(this.onWork);
     return { status: result.status };
   }
 
@@ -1274,7 +1287,7 @@ export class ConvexDiscordClient {
       .strict()
       .safeParse(body);
     if (!response.ok || errorEnvelope.success) {
-      const code = errorEnvelope.success
+      const code = errorEnvelope.success && errorEnvelope.data.operation === operation
         ? errorEnvelope.data.error
         : `http_${response.status}`;
       throw new ConvexDiscordOperationError(operation, code, response.status);

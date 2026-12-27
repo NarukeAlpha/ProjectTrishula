@@ -45,6 +45,56 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Discord ingestion and work notifications", () => {
+  const message = {
+    guildId: "123", channelId: "456", authorId: "789", messageId: "999",
+    authorName: "Test", content: "Hello", mentionsBot: false, isBot: false, createdAt: 123,
+  };
+
+  it.each(["market_research_forum", "not_monitored"])("ignores only a routed 409 for %s", async (error) => {
+    const onWork = vi.fn();
+    const client = new ConvexDiscordClient(config, "instance", onWork);
+    const body = { ok: false, operation: "ingestMessage", error };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json(body, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(body, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ ...body, error: "message_id_conflict" }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ...body, operation: "claimLoop" }, { status: 409 })));
+    await expect(client.ingestMessage(message)).resolves.toBeNull();
+    await expect(client.ingestMessage(message)).rejects.toMatchObject({ status: 500 });
+    await expect(client.ingestMessage(message)).rejects.toMatchObject({ code: "message_id_conflict" });
+    await expect(client.ingestMessage(message)).rejects.toMatchObject({ status: 409 });
+    expect(onWork).not.toHaveBeenCalled();
+  });
+
+  it("wakes for new ambient messages and queued replies, including after a long agent call", async () => {
+    const onWork = vi.fn();
+    const client = new ConvexDiscordClient(config, "instance", onWork);
+    const ingested = (duplicate: boolean) => Response.json({
+      ok: true, operation: "ingestMessage", result: { accepted: true, sequence: 1, duplicate, shouldSchedule: false },
+    });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(ingested(false))
+      .mockResolvedValueOnce(ingested(true))
+      .mockResolvedValueOnce(Response.json({
+        ok: true, operation: "enqueueReply",
+        result: { accepted: true, duplicate: false, outboxId: "outbox-1", status: "pending" },
+      }))
+      .mockRejectedValueOnce(new Error("response lost")));
+    await client.ingestMessage(message);
+    await client.ingestMessage(message);
+    expect(onWork).toHaveBeenCalledOnce();
+    const reply = {
+      ...run, targetChannelId: "456", idempotencyKey: "reply-1", replyKind: "final" as const,
+      content: "Hello!", recheckRequested: false, finalizesLoop: true,
+    };
+    await client.enqueueReply(reply);
+    expect(onWork).toHaveBeenCalledTimes(2);
+    await expect(client.enqueueReply(reply)).rejects.toThrow("response lost");
+    expect(onWork).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("Convex Discord heartbeats", () => {
   it("negotiates durable responses and sends only strict nested run fields", async () => {
     const requests: unknown[] = [];

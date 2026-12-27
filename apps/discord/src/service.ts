@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-conditional-empty-object-spread -- Exact optional properties require omission when Chart-img is not configured. */
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Server } from "node:http";
+import { Events } from "discord.js";
 import express, { type Express } from "express";
 import type { DiscordGatewayConfig } from "./config.js";
 import { ConvexDiscordClient } from "./convex/client.js";
@@ -19,6 +20,7 @@ import {
 } from "./outbox/dispatcher.js";
 import { PiAgentClient } from "./pi/client.js";
 import { logger } from "./runtime/logger.js";
+import { IDLE_INTERVAL_MS, QueuePoller } from "./runtime/queue-poller.js";
 
 export interface ServiceHealthResult {
   statusCode: number;
@@ -41,13 +43,6 @@ export function serviceHealth(
   return { statusCode: 200, body: { status, discord: health, marketResearch } };
 }
 
-export function pollMarketResearchSafely(
-  poll: () => Promise<boolean>,
-  onFailure: () => void,
-): void {
-  void poll().catch(onFailure);
-}
-
 export class DiscordGatewayService {
   private readonly instanceId = `discord-${randomUUID()}`;
   private readonly workerId = `${this.instanceId}-worker`;
@@ -56,14 +51,14 @@ export class DiscordGatewayService {
   private readonly gateway: DiscordGateway;
   private readonly checkpoints: PortableCheckpointCoordinator;
   private readonly outbox: OutboxDispatcher;
-  private readonly marketResearchPublisher: ForumPublisher;
+  private readonly workPoller: QueuePoller;
+  private readonly publicationPoller?: QueuePoller;
   private readonly app: Express;
   private readonly timers: NodeJS.Timeout[] = [];
   private server: Server | null = null;
-  private polling = false;
 
   constructor(private readonly config: DiscordGatewayConfig) {
-    this.convex = new ConvexDiscordClient(config, this.instanceId);
+    this.convex = new ConvexDiscordClient(config, this.instanceId, () => this.workPoller.wake());
     const pi = new PiAgentClient(config);
     this.checkpoints = new PortableCheckpointCoordinator({
       enabled: config.portableCheckpointsEnabled,
@@ -99,12 +94,35 @@ export class DiscordGatewayService {
       outboxDependencies.chartImages = chartImages;
     }
     this.outbox = new OutboxDispatcher(outboxDependencies);
-    this.marketResearchPublisher = new ForumPublisher({
-      client: this.gateway.client,
-      convex: new ConvexMarketResearchPublicationClient(config, config.discordOwnerId),
-      workerId: `${this.workerId}-market-research`,
-      chartsEnabled: config.marketResearchChartsEnabled,
-      ...(chartImages === undefined ? {} : { chartImages }),
+    this.workPoller = new QueuePoller(
+      Math.min(config.loopPollIntervalMs, config.outboxPollIntervalMs),
+      () => this.pollWork(),
+      () => logger.error("Runnable Discord work polling failed.", { code: "work_poll_failed" }),
+    );
+    if (config.marketResearchEnabled) {
+      const publisher = new ForumPublisher({
+        client: this.gateway.client,
+        convex: new ConvexMarketResearchPublicationClient(config, config.discordOwnerId),
+        workerId: `${this.workerId}-market-research`,
+        chartsEnabled: config.marketResearchChartsEnabled,
+        ...(chartImages === undefined ? {} : { chartImages }),
+      });
+      this.publicationPoller = new QueuePoller(
+        config.marketResearchPollIntervalMs,
+        () => publisher.poll(),
+        () => logger.error("Market-research publication polling failed.", {
+          code: "market_research_poll_failed",
+        }),
+      );
+    }
+    const resume = () => {
+      this.workPoller.wake();
+      this.publicationPoller?.wake();
+    };
+    this.gateway.client.on(Events.ClientReady, resume);
+    this.gateway.client.on(Events.ShardResume, () => {
+      resume();
+      void this.gateway.synchronizeAndReconcile();
     });
     this.app = this.createHttpApp();
   }
@@ -129,10 +147,12 @@ export class DiscordGatewayService {
       await this.stop();
       throw error;
     }
-    this.installPollers();
+    this.installMaintenance();
   }
 
   async stop(): Promise<void> {
+    this.workPoller.stop();
+    this.publicationPoller?.stop();
     for (const timer of this.timers) clearInterval(timer);
     this.timers.length = 0;
     this.gateway.typing.dispose();
@@ -147,72 +167,53 @@ export class DiscordGatewayService {
     }
   }
 
-  private installPollers(): void {
-    const loopPoller = setInterval(
-      () => void this.pollWork(),
-      this.config.loopPollIntervalMs,
-    );
-    const outboxPoller = setInterval(
-      () => void this.pollWork(),
-      this.config.outboxPollIntervalMs,
-    );
-    const syncPoller = setInterval(
+  private installMaintenance(): void {
+    // syncGuilds also refreshes gateway presence. Run leases have their own
+    // short heartbeat in the orchestrator, independent of quiet periods.
+    this.timers.push(setInterval(
       () => void this.gateway.synchronizeAndReconcile(),
       this.config.channelSyncIntervalMs,
-    );
-    const heartbeatPoller = setInterval(() => {
-      void this.convex
-        .heartbeatGateway(this.gateway.heartbeatDetails())
-        .catch(() => {
-          logger.error("Discord gateway heartbeat failed.", {
-            code: "gateway_heartbeat_failed",
-          });
-        });
-    }, this.config.leaseHeartbeatIntervalMs);
-    this.timers.push(loopPoller, outboxPoller, syncPoller, heartbeatPoller);
-    if (this.config.marketResearchEnabled) {
-      const pollMarketResearch = () => {
-        pollMarketResearchSafely(() => this.marketResearchPublisher.poll(), () => {
-          logger.error("Market-research publication polling failed.", {
-            code: "market_research_poll_failed",
-          });
-        });
-      };
-      const marketResearchPoller = setInterval(
-        pollMarketResearch,
-        this.config.marketResearchPollIntervalMs,
-      );
-      this.timers.push(marketResearchPoller);
-      pollMarketResearch();
-    }
-    void this.pollWork();
-  }
-
-  private async pollWork(): Promise<void> {
-    if (this.polling || !this.gateway.client.isReady()) return;
-    this.polling = true;
-    try {
-      const work = await this.convex.listRunnable(this.workerId);
-      for (const channel of work.channels) {
-        this.orchestrator.schedule({
-          guildId: channel.guildId,
-          channelId: channel.channelId,
+    ));
+    this.timers.push(setInterval(() => {
+      this.workPoller.checkIfIdle();
+      this.publicationPoller?.checkIfIdle();
+      if (this.config.channelSyncIntervalMs > IDLE_INTERVAL_MS) {
+        void this.convex.heartbeatGateway(this.gateway.heartbeatDetails()).catch(() => {
+          logger.error("Discord gateway heartbeat failed.", { code: "gateway_heartbeat_failed" });
         });
       }
-      await this.outbox.dispatch(work.replies);
-      this.checkpoints.schedule();
-    } catch {
-      logger.error("Runnable Discord work polling failed.", {
-        code: "work_poll_failed",
-      });
-    } finally {
-      this.polling = false;
+    }, IDLE_INTERVAL_MS));
+  }
+
+  private async pollWork(): Promise<boolean> {
+    if (!this.gateway.client.isReady()) return false;
+    const work = await this.convex.listRunnable(this.workerId);
+    for (const { guildId, channelId } of work.channels) {
+      this.orchestrator.schedule({ guildId, channelId });
     }
+    await this.outbox.dispatch(work.replies);
+    this.checkpoints.schedule();
+    return work.channels.length > 0 || work.replies.length > 0;
   }
 
   private createHttpApp(): Express {
     const app = express();
     app.disable("x-powered-by");
+    app.post("/internal/market-research/wake", (request, response) => {
+      const expected = Buffer.from(`Bearer ${this.config.convexSharedSecret}`);
+      const supplied = Buffer.from(request.get("authorization") ?? "");
+      if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
+        response.sendStatus(401);
+        return;
+      }
+      if (!this.publicationPoller || !this.gateway.client.isReady()) {
+        response.sendStatus(503);
+        return;
+      }
+      // Only Convex can assign a delivery. This notification carries no work.
+      this.publicationPoller.wake();
+      response.sendStatus(202);
+    });
     app.get("/health", (_request, response) => {
       const result = serviceHealth(this.gateway.health(), {
         enabled: this.config.marketResearchEnabled,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IDLE_INTERVAL_MS } from "./runtime/queue-poller.js";
 
 const positiveInteger = z.coerce.number().int().positive();
 const booleanFlag = z.enum(["true", "false"]).transform((value) => value === "true");
@@ -40,7 +41,7 @@ const environmentSchema = z
     CHANNEL_SYNC_INTERVAL_MS: positiveInteger
       .min(30_000)
       .max(3_600_000)
-      .default(300_000),
+      .default(IDLE_INTERVAL_MS),
     LEASE_HEARTBEAT_INTERVAL_MS: positiveInteger
       .min(5_000)
       .max(120_000)
