@@ -209,6 +209,7 @@ describe("phone-first Robinhood handoff", () => {
   });
 
   it("starts in Chat and completes in Journal Settings without sending either link to chat", async () => {
+    vi.stubGlobal("scrollTo", vi.fn());
     const { client, action, mutation, setStatus } = createTradingClient();
     action.mockResolvedValueOnce({
       status: "authorization_required",
@@ -222,7 +223,7 @@ describe("phone-first Robinhood handoff", () => {
             userLabel="Trader"
             onSignOut={vi.fn()}
             renderThreadSidebar={() => null}
-            journalElement={<JournalPage />}
+            Journal={JournalPage}
             askElement={<AskPage />}
             threadElement={null}
             discordElement={null}
@@ -250,7 +251,7 @@ describe("phone-first Robinhood handoff", () => {
       target: { value: "Review https://robinhood.com/stocks/QQQ" },
     });
     expect(chat).toHaveValue("Review https://robinhood.com/stocks/QQQ");
-    fireEvent.click(screen.getAllByRole("link", { name: "Journal" })[0]);
+    fireEvent.click(screen.getAllByRole("link", { name: "Trade Reviews" })[0]);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Journal Chat" }));
     const journal = screen.getByLabelText("Message Journal Chat");
@@ -267,6 +268,11 @@ describe("phone-first Robinhood handoff", () => {
     fireEvent.click(screen.getByRole("button", { name: "Journal Chat" }));
     const input = screen.getByLabelText(/Paste the redirect URL/i);
     fireEvent.change(input, { target: { value: redirect } });
+    fireEvent.click(screen.getAllByRole("link", { name: "Lessons" })[0]);
+    expect(screen.getByRole("heading", { name: "Lessons" })).toHaveFocus();
+    expect(screen.getByLabelText(/Paste the redirect URL/i)).toHaveValue(
+      redirect,
+    );
     action.mockResolvedValueOnce({ status: "connected", grantedScopes: [] });
     fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
     expect(action).toHaveBeenCalledWith(

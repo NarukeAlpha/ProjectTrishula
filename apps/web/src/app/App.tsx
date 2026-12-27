@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import {
@@ -23,7 +24,9 @@ import {
 } from "../features/navigation/BottomNavigation";
 import {
   isChatPathname,
-  isJournalPathname,
+  journalPages,
+  tradeReviewsPage,
+  type JournalSection,
 } from "../features/navigation/routes";
 import { AskPage } from "../features/threads/AskPage";
 import { ThreadSidebar } from "../features/threads/ThreadSidebar";
@@ -100,7 +103,7 @@ export function AppShell({
   sessionBanner,
   renderThreadSidebar,
   renderRecoveryBanner,
-  journalElement,
+  Journal,
   askElement,
   threadElement,
   discordElement,
@@ -116,7 +119,7 @@ export function AppShell({
     onClose: () => void;
   }) => ReactNode;
   renderRecoveryBanner?: (locationKey: string) => ReactNode;
-  journalElement: ReactNode;
+  Journal: ComponentType<{ section: JournalSection }>;
   askElement: ReactNode;
   threadElement: ReactNode;
   discordElement: ReactNode;
@@ -124,11 +127,9 @@ export function AppShell({
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const isChatRoute = isChatPathname(location.pathname);
-  const isJournalRoute = isJournalPathname(location.pathname);
-  const section = isJournalRoute ? "journal" : isChatRoute ? "chat" : "discord";
 
   return (
-    <div className="shell" data-section={section}>
+    <div className="shell">
       <KeyboardShortcuts />
       <PrimaryRail
         subtitle={subtitle}
@@ -187,12 +188,30 @@ export function AppShell({
           ))}
         {isChatRoute && renderRecoveryBanner?.(location.key)}
         <Routes>
-          <Route path="/" element={<Navigate to="/journal" replace />} />
-          <Route path="/journal" element={journalElement} />
+          {journalPages.map((section) => (
+            <Route
+              key={section.path}
+              path={section.path}
+              element={
+                <Suspense
+                  fallback={
+                    <main className="workspace-body">
+                      <div className="loading">Loading {section.title}…</div>
+                    </main>
+                  }
+                >
+                  <Journal section={section} />
+                </Suspense>
+              }
+            />
+          ))}
           <Route path="/ask" element={askElement} />
           <Route path="/threads/:threadId" element={threadElement} />
           <Route path="/discord" element={discordElement} />
-          <Route path="*" element={<Navigate to="/journal" replace />} />
+          <Route
+            path="*"
+            element={<Navigate to={tradeReviewsPage.path} replace />}
+          />
         </Routes>
         <BottomNavigation />
       </div>
@@ -247,17 +266,7 @@ function AuthenticatedApp({ config }: { config: ProductionRuntimeConfig }) {
       renderRecoveryBanner={(locationKey) => (
         <RecoveryBanner key={locationKey} />
       )}
-      journalElement={
-        <Suspense
-          fallback={
-            <main className="workspace-body">
-              <div className="loading">Loading trading journal…</div>
-            </main>
-          }
-        >
-          <JournalPage />
-        </Suspense>
-      }
+      Journal={JournalPage}
       askElement={<AskPage />}
       threadElement={
         <Suspense

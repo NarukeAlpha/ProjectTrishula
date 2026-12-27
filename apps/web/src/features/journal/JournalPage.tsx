@@ -1,7 +1,15 @@
 import { useAction, useMutation } from "convex/react";
-import { useSessionQuery } from "../../convex/sessionQueries";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useNavigationType } from "react-router-dom";
 import { publicApi } from "../../convex/functions";
+import { useSessionQuery } from "../../convex/sessionQueries";
+import { tradeReviewsPage, type JournalSection } from "../navigation/routes";
 import { RobinhoodMcpPanel } from "../trading/RobinhoodMcpPanel";
 import type {
   JournalChatAttachmentRef,
@@ -24,8 +32,6 @@ import { TradeEditorSheet } from "./TradeEditorSheet";
 import { TradeReviewSheet, type ChartUrlsQueryHook } from "./TradeReviewSheet";
 import { TradesLedger } from "./TradesLedger";
 import "./journal.css";
-
-type JournalViewTab = "trades" | "lessons";
 
 type ActiveSheet =
   | { kind: "none" }
@@ -74,6 +80,7 @@ export interface JournalWorkspaceHandlers {
 }
 
 export function JournalWorkspaceView({
+  section,
   diary,
   chatMessages,
   chatLoading = false,
@@ -82,6 +89,7 @@ export function JournalWorkspaceView({
   brokerSection,
   handlers,
 }: {
+  section: JournalSection;
   diary: JournalDiaryReadModel | undefined;
   chatMessages: JournalChatMessageReadModel[];
   chatLoading?: boolean;
@@ -90,13 +98,33 @@ export function JournalWorkspaceView({
   brokerSection?: ReactNode;
   handlers: JournalWorkspaceHandlers;
 }) {
-  const [tab, setTab] = useState<JournalViewTab>("trades");
+  const showTrades = section.path === tradeReviewsPage.path;
+  const navigationType = useNavigationType();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const [previousPath, setPreviousPath] = useState(section.path);
   const [sheet, setSheet] = useState<ActiveSheet>({ kind: "none" });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState<boolean>(() =>
     initialChatOpen !== undefined ? initialChatOpen : isWideViewport(),
   );
   const [toast, setToast] = useState<string | null>(null);
+
+  if (previousPath !== section.path) {
+    setPreviousPath(section.path);
+    setSheet({ kind: "none" });
+  }
+
+  useLayoutEffect(() => {
+    if (navigationType === "PUSH") {
+      headingRef.current?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
+  }, [section.path, navigationType]);
+
+  function closeSheet() {
+    // A save can finish after navigation has opened another sheet.
+    setSheet((current) => (current === sheet ? { kind: "none" } : current));
+  }
 
   useEffect(() => {
     if (!toast) return;
@@ -109,6 +137,14 @@ export function JournalWorkspaceView({
   const orderDays = diary?.orderDays ?? [];
   const brokerTimeZone =
     diary?.settings.brokerTimeZone ?? DEFAULT_BROKER_TIME_ZONE;
+
+  function logTrade() {
+    setSheet({ kind: "newTrade" });
+  }
+
+  function addLesson() {
+    setSheet({ kind: "newLesson", linkedTradeStableId: null });
+  }
 
   function openTrade(trade: JournalTradeReadModel) {
     if (trade.status === "Closed") {
@@ -147,53 +183,20 @@ export function JournalWorkspaceView({
           <header className="journal-page-header">
             <div className="journal-header-left">
               <p className="journal-kicker">Forest Ledger</p>
-              <h1>Trading Journal</h1>
-              <nav className="journal-view-tabs" aria-label="Journal views">
-                <button
-                  type="button"
-                  className="journal-tab"
-                  aria-pressed={tab === "trades"}
-                  data-active={tab === "trades" ? "true" : undefined}
-                  onClick={() => setTab("trades")}
-                >
-                  Trades
-                  <span className="journal-tab-count">{trades.length}</span>
-                </button>
-                <button
-                  type="button"
-                  className="journal-tab"
-                  aria-pressed={tab === "lessons"}
-                  data-active={tab === "lessons" ? "true" : undefined}
-                  onClick={() => setTab("lessons")}
-                >
-                  Lessons
-                  <span className="journal-tab-count">{lessons.length}</span>
-                </button>
-              </nav>
+              <h1 ref={headingRef} tabIndex={-1}>
+                {section.title}
+              </h1>
             </div>
 
             <div className="journal-header-actions">
-              {tab === "trades" ? (
-                <button
-                  type="button"
-                  className="journal-button journal-button--primary"
-                  onClick={() => setSheet({ kind: "newTrade" })}
-                >
-                  <PlusIcon />
-                  <span>Log trade</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="journal-button journal-button--primary"
-                  onClick={() =>
-                    setSheet({ kind: "newLesson", linkedTradeStableId: null })
-                  }
-                >
-                  <PlusIcon />
-                  <span>New lesson</span>
-                </button>
-              )}
+              <button
+                type="button"
+                className="journal-button journal-button--primary"
+                onClick={showTrades ? logTrade : addLesson}
+              >
+                <PlusIcon />
+                <span>{showTrades ? "Log trade" : "New lesson"}</span>
+              </button>
 
               <button
                 type="button"
@@ -235,14 +238,14 @@ export function JournalWorkspaceView({
               className="journal-card journal-loading-card"
               role="status"
             >
-              Loading trading journal…
+              Loading {section.title}…
             </section>
-          ) : tab === "trades" ? (
+          ) : showTrades ? (
             <TradesLedger
               trades={trades}
               orderDays={orderDays}
               onOpenTrade={openTrade}
-              onLogTrade={() => setSheet({ kind: "newTrade" })}
+              onLogTrade={logTrade}
             />
           ) : (
             <LessonsView
@@ -250,9 +253,7 @@ export function JournalWorkspaceView({
               trades={trades}
               onOpenLesson={openLesson}
               onOpenTrade={openTrade}
-              onAddLesson={() =>
-                setSheet({ kind: "newLesson", linkedTradeStableId: null })
-              }
+              onAddLesson={addLesson}
             />
           )}
         </div>
@@ -298,7 +299,7 @@ export function JournalWorkspaceView({
             await handlers.onClearTradeReview(stableId);
             setToast("Assistant review cleared.");
           }}
-          onClose={() => setSheet({ kind: "none" })}
+          onClose={closeSheet}
         />
       )}
 
@@ -317,18 +318,18 @@ export function JournalWorkspaceView({
               await handlers.onUpsertTrade({ trade: tradeInput });
               setToast(`Logged ${tradeInput.symbol}.`);
             }
-            setSheet({ kind: "none" });
+            closeSheet();
           }}
           onDelete={
             activeEditTrade
               ? async () => {
                   await handlers.onDeleteTrade(activeEditTrade.stableId);
                   setToast(`Deleted ${activeEditTrade.symbol}.`);
-                  setSheet({ kind: "none" });
+                  closeSheet();
                 }
               : undefined
           }
-          onClose={() => setSheet({ kind: "none" })}
+          onClose={closeSheet}
         />
       )}
 
@@ -350,18 +351,18 @@ export function JournalWorkspaceView({
               await handlers.onUpsertLesson({ lesson: lessonInput });
               setToast("Lesson saved.");
             }
-            setSheet({ kind: "none" });
+            closeSheet();
           }}
           onDelete={
             activeEditLesson
               ? async () => {
                   await handlers.onDeleteLesson(activeEditLesson.stableId);
                   setToast("Lesson deleted.");
-                  setSheet({ kind: "none" });
+                  closeSheet();
                 }
               : undefined
           }
-          onClose={() => setSheet({ kind: "none" })}
+          onClose={closeSheet}
         />
       )}
 
@@ -374,7 +375,7 @@ export function JournalWorkspaceView({
   );
 }
 
-export function JournalPage() {
+export function JournalPage({ section }: { section: JournalSection }) {
   const diary = useSessionQuery(publicApi.journal.getDiary, {});
   const chatMessages = useSessionQuery(publicApi.journal.listChatMessages, {
     limit: 100,
@@ -395,6 +396,7 @@ export function JournalPage() {
 
   return (
     <JournalWorkspaceView
+      section={section}
       diary={diary}
       chatMessages={chatMessages ?? []}
       chatLoading={chatMessages === undefined}

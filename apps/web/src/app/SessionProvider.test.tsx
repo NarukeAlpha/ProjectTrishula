@@ -60,12 +60,16 @@ function convex() {
   const subscriptions = new Set<() => void>();
   const page = { page: [], isDone: true, continueCursor: "" };
   const thread = { stableId: "abc", title: "Markets" };
+  const diary = { settings: {}, trades: [], lessons: [], orderDays: [] };
+  const chatMessages: never[] = [];
   vi.spyOn(client, "watchQuery").mockImplementation((...[query]) => ({
     onUpdate(callback) {
       subscriptions.add(callback);
       return () => subscriptions.delete(callback);
     },
     localQueryResult() {
+      if (query === publicApi.journal.getDiary) return diary;
+      if (query === publicApi.journal.listChatMessages) return chatMessages;
       if (query === publicApi.threads.get) return thread;
       if (query === publicApi.runs.getActive) return null;
       if (
@@ -302,6 +306,31 @@ describe("WorkOS and Convex session", () => {
     expect(session.signIn).toHaveBeenCalledWith({ state: { returnTo: route } });
   });
 
+  it("keeps Journal Chat mounted across journal routes while queries are paused", async () => {
+    vi.stubGlobal("scrollTo", vi.fn());
+    vi.stubGlobal("innerWidth", 1280);
+    const session = renderSession("/lessons");
+    session.auth().report(true);
+    const input = await screen.findByLabelText("Message Journal Chat");
+    fireEvent.change(input, { target: { value: "unfinished review" } });
+    expect(session.subscriptions.size).toBeGreaterThan(0);
+
+    session.auth().report(false);
+    fireEvent.click(screen.getAllByRole("link", { name: "Trade Reviews" })[0]);
+    expect(
+      screen.getByRole("heading", { name: "Trade Reviews" }),
+    ).toHaveFocus();
+    expect(session.subscriptions.size).toBe(0);
+    expect(screen.getByLabelText("Message Journal Chat")).toBe(input);
+
+    session.auth().report(true);
+    expect(session.subscriptions.size).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Message Journal Chat")).toHaveValue(
+      "unfinished review",
+    );
+    expect(session.signIn).not.toHaveBeenCalled();
+  });
+
   it("discards previous verification and drafts when accounts change or sign out", async () => {
     const session = renderSession();
     session.auth().report(true);
@@ -323,9 +352,10 @@ describe("WorkOS and Convex session", () => {
   });
 
   it.each([
-    ["/login", "/journal"],
+    ["/login", "/trade-reviews"],
+    ["/login?returnTo=%2Flessons", "/lessons"],
     ["/login?returnTo=%2Fask%3Fx%3D1%23draft", "/ask?x=1#draft"],
-    ["/login?returnTo=//evil.test", "/journal"],
+    ["/login?returnTo=//evil.test", "/trade-reviews"],
   ])("starts %s only once", (path, destination) => {
     const session = renderSession(path);
     expect(session.signIn).toHaveBeenCalledExactlyOnceWith({
@@ -344,13 +374,13 @@ describe("AuthKit SDK callback", () => {
     },
     {
       returnTo: "//evil.example",
-      destination: "/journal",
+      destination: "/trade-reviews",
       apiHostname: "api.workos.com",
       cookie: false,
     },
     {
       returnTo: undefined,
-      destination: "/journal",
+      destination: "/trade-reviews",
       apiHostname: "auth.nasdaquistan.app",
       cookie: true,
     },

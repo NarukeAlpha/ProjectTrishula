@@ -6,9 +6,10 @@ The production application uses WorkOS AuthKit and one authenticated Convex conn
 
 ## Active sections
 
+- `/trade-reviews` opens the trade ledger. Both `/` and the old `/journal` link redirect here.
+- `/lessons` opens the searchable lessons list. Both journal pages share Settings and Journal Chat.
 - `/ask` and `/threads/:threadId` provide the existing authenticated chat workspace.
 - `/discord` shows gateway health, Discord server and channel inventory, bot permissions, agent-loop state, and per-channel assignments.
-- `/` redirects to `/journal`, which provides the trading journal and Journal Chat.
 
 To connect Robinhood, open Journal Settings or `/ask`, choose **Connect Robinhood**, and follow the private sign-in link. After approval, copy the entire redirect address even if the page cannot load. Paste it only into **Step 2** in the signed-in app. Both chats share this connection and can use approved read-only tools.
 

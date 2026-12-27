@@ -1,3 +1,5 @@
+import { tradeReviewsPage } from "../features/navigation/routes";
+
 const HOSTNAME_PATTERN =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
@@ -70,7 +72,7 @@ export function shouldUseAuthKitDevMode(
   return !site || site !== cookieSite(pageHostname);
 }
 
-const fallback = "/journal";
+const fallback = tradeReviewsPage.path;
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- OAuth state is untrusted JSON even when the SDK types it as any.
 export function sanitizeReturnTo(value: unknown): string {

@@ -91,6 +91,6 @@ describe("WorkOS return paths", () => {
     "/ask/../login",
     "/a/%2e%2e/callback",
   ])("falls back safely for %j", (path) => {
-    expect(sanitizeReturnTo(path)).toBe("/journal");
+    expect(sanitizeReturnTo(path)).toBe("/trade-reviews");
   });
 });
