@@ -35,6 +35,8 @@ import {
   isNonPublicHostname,
   manualEditionDisposition,
   manualTestEditionKey,
+  marketResearchCostEventSchema,
+  marketResearchIdPattern as idPattern,
   mergeMarketResearchControlOptions,
   marketResearchDeploymentOwnerMatches,
   marketEditionLabel,
@@ -58,7 +60,7 @@ type Preferences = Infer<typeof marketResearchPreferencesValidator>;
 type DatabaseReader = Pick<QueryCtx["db"], "query" | "get">;
 type DatabaseWriter = Pick<MutationCtx, "db" | "scheduler">;
 
-const idPattern = /^[A-Za-z0-9:._-]{1,256}$/;
+export { marketResearchCostEventSchema };
 const symbolPattern = /^[A-Z0-9.^=-]{1,20}$/;
 const hashPattern = /^[a-f0-9]{64}$/;
 const MARKET_RESEARCH_MAX_EVIDENCE_PACKET_BYTES = 256 * 1_024;
@@ -1360,7 +1362,11 @@ export const retryEdition = mutation({
       lastErrorMessage: undefined,
       updatedAt: now,
     });
-    if (status === "queued") await ctx.scheduler.runAfter(0, internal.market_research_dispatch.dispatchEdition, { editionId: edition.editionId });
+    if (status === "queued") {
+      await ctx.scheduler.runAfter(0, internal.market_research_dispatch.dispatchEdition, { editionId: edition.editionId });
+    } else {
+      await ctx.scheduler.runAfter(0, internal.market_research_dispatch.wakePublisher, {});
+    }
     await recordEvent(ctx, edition, "edition_retry_requested", now, { stage: resumeFrom });
     return { status, editionId: edition.editionId };
   },
@@ -1408,6 +1414,7 @@ export const requestReconciliation = mutation({
       completedAt: undefined,
       updatedAt: now,
     });
+    await ctx.scheduler.runAfter(0, internal.market_research_dispatch.wakePublisher, {});
     await recordEvent(ctx, edition, "operator_reconciliation_requested", now, {
       stage: "creating_thread",
       safeCode: "discord_thread_reconcile_failed",
@@ -1515,16 +1522,6 @@ export async function durableExaUsage(
   }
   return usage;
 }
-
-export const marketResearchCostEventSchema = z.object({
-  eventId: z.string().regex(idPattern),
-  operation: z.enum(["search", "contents", "financial_datasets"]),
-  outcome: z.enum(["settled", "abandoned", "failed"]),
-  costUsd: z.number().finite().min(0).max(1_000).nullable(),
-  late: z.boolean(),
-  observedAt: z.iso.datetime({ offset: true }).max(64),
-  requestId: z.string().regex(idPattern).optional(),
-}).strict().refine((event) => event.outcome !== "abandoned" || event.costUsd === null);
 
 interface ExaCostBindingInput {
   ownerId: string;
@@ -1722,7 +1719,9 @@ export const heartbeatResearch = internalMutation({
   },
 });
 
-const evidenceRecordSchema = z.object({
+// Claim and recovery requests share this module with Pi callbacks. Only build the
+// evidence and composition validators when a callback actually needs them.
+const evidenceRecordSchema = z.lazy(() => z.object({
   evidenceId: z.string().trim().min(1).max(256).regex(idPattern),
   kind: z.enum(["news", "official", "quote", "bar", "calculation", "calendar", "corporate_action", "source_status"]),
   provider: z.string().trim().min(1).max(100),
@@ -1752,7 +1751,7 @@ const evidenceRecordSchema = z.object({
   if (value.kind === "quote" && (value.providerTimestamp === undefined || value.sessionLabel === undefined)) {
     context.addIssue({ code: "custom", message: "Quotes require a provider timestamp and session label." });
   }
-});
+}));
 
 function retainedEvidenceItem(record: Doc<"marketResearchEvidence">): z.infer<typeof evidenceRecordSchema> {
   const { _id, _creationTime, editionId, checkpointSequence, retentionExpiresAt, createdAt, ...item } = record;
@@ -1909,13 +1908,13 @@ const strictSourceIds = z.array(strictId).min(1).max(20).refine(
   (values) => new Set(values).size === values.length,
   "Source IDs must be unique.",
 );
-const requestedSourceRecordSchema = z.object({
+const requestedSourceRecordSchema = z.lazy(() => z.object({
   source: z.enum(REQUESTED_SOURCES),
   status: z.enum(["contributed", "no_material_item", "unavailable", "disabled_by_policy"]),
   detail: strictText(300),
   sourceIds: z.array(strictId).max(20).refine((values) => new Set(values).size === values.length),
-}).strict();
-const sessionContextRecordSchema = z.object({
+}).strict());
+const sessionContextRecordSchema = z.lazy(() => z.object({
   sessionType: z.enum(["OPEN", "EARLY_CLOSE", "CLOSED", "UNKNOWN"]),
   editionLabel: z.enum(["Morning Market Newspaper", "Weekend Outlook", "Market Holiday Outlook", "Late Edition", "Data unavailable"]),
   editionDate: strictLocalDate,
@@ -1927,8 +1926,8 @@ const sessionContextRecordSchema = z.object({
   nextSessionDate: strictLocalDate.nullable(),
   calendarVersion: strictId,
   sourceIds: strictSourceIds.or(z.array(strictId).length(0)),
-}).strict();
-const evidencePacketRecordSchema = z.object({
+}).strict());
+const evidencePacketRecordSchema = z.lazy(() => z.object({
   schemaVersion: z.literal(1),
   editionId: strictId,
   generatedAt: strictIsoDateTime,
@@ -1969,12 +1968,12 @@ const evidencePacketRecordSchema = z.object({
       context.addIssue({ code: "custom", message: "Evidence symbol boards must be unique." });
     }
   }
-});
+}));
 const unavailableClaim = /\b(?:unavailable|unverified|unknown|not (?:available|verified|confirmed)|cannot verify|could not verify|no reliable data)\b/i;
 const optionalSourceIds = z.array(strictId).max(20).refine((values) => new Set(values).size === values.length);
 const citedTextRecordSchema = z.object({ text: strictText(2_000), sourceIds: optionalSourceIds }).strict()
   .refine((value) => value.sourceIds.length > 0 || unavailableClaim.test(value.text), "Uncited text must disclose unavailable information.");
-const setupRecordSchema = z.object({
+const setupRecordSchema = z.lazy(() => z.object({
   symbol: strictSymbol,
   label: z.enum(["TOP WATCH", "WATCH", "WAIT FOR CONFIRMATION", "AVOID", "EXIT-RISK"]),
   score: z.number().int().min(0).max(100),
@@ -2011,8 +2010,8 @@ const setupRecordSchema = z.object({
   if (value.label === "EXIT-RISK" && !["AT RISK", "INVALIDATED"].includes(value.thesisLabel)) {
     context.addIssue({ code: "custom", message: "EXIT-RISK requires an at-risk thesis." });
   }
-});
-const dossierRecordSchema = z.object({
+}));
+const dossierRecordSchema = z.lazy(() => z.object({
   symbol: strictSymbol,
   thesisLabel: z.enum(["VALIDATED", "PARTIALLY VALIDATED", "AT RISK", "INVALIDATED", "NO PRIOR THESIS"]),
   summary: citedTextRecordSchema,
@@ -2020,22 +2019,22 @@ const dossierRecordSchema = z.object({
   unavailableFields: z.array(strictText(100)).max(50),
   sourceIds: optionalSourceIds,
 }).strict().refine((value) => value.sourceIds.length > 0
-  || (value.availableFields.length === 0 && unavailableClaim.test(value.summary.text)), "Uncited dossiers must disclose unavailable information.");
+  || (value.availableFields.length === 0 && unavailableClaim.test(value.summary.text)), "Uncited dossiers must disclose unavailable information."));
 const sectionKindSchema = z.enum([
   "how_to_read", "overnight_macro", "cross_asset", "index_sector", "scheduled_events",
   "primary_board", "challengers", "ticker_dossiers", "validation", "after_open",
   "requested_sources", "data_quality", "sources",
 ]);
-const sectionRecordSchema = z.object({
+const sectionRecordSchema = z.lazy(() => z.object({
   sectionId: strictId,
   sequence: z.number().int().nonnegative().max(100),
   kind: sectionKindSchema,
   heading: strictText(100),
   markdown: z.string().trim().min(1).max(24_000),
   sourceIds: z.array(strictId).max(100).refine((values) => new Set(values).size === values.length),
-}).strict();
+}).strict());
 
-const chartRequestRecordSchema = z.object({
+const chartRequestRecordSchema = z.lazy(() => z.object({
   chartRequestId: z.string().trim().min(1).max(256).regex(idPattern),
   editionId: z.string().trim().min(1).max(256).regex(idPattern),
   sectionId: z.string().trim().min(1).max(256).regex(idPattern),
@@ -2055,11 +2054,11 @@ const chartRequestRecordSchema = z.object({
     Date.parse(value.start) >= Date.parse(value.end)
     || new Set(value.sourceEvidenceIds).size !== value.sourceEvidenceIds.length
   ) context.addIssue({ code: "custom", message: "Invalid chart request range or source IDs." });
-});
+}));
 
 type PiChartRequest = z.infer<typeof chartRequestRecordSchema>;
 
-const editionRecordSchema = z.object({
+const editionRecordSchema = z.lazy(() => z.object({
   schemaVersion: z.literal(1),
   editionId: strictId,
   editionDate: strictLocalDate,
@@ -2130,9 +2129,9 @@ const editionRecordSchema = z.object({
   if (value.chartRequests.some((chart) => !positiveSetups.has(chart.symbol) || !primarySections.has(chart.sectionId))) {
     context.addIssue({ code: "custom", path: ["chartRequests"], message: "Charts require a positive ranked setup in the primary board." });
   }
-});
+}));
 
-const deliveryRecordSchema = z.object({
+const deliveryRecordSchema = z.lazy(() => z.object({
   deliveryId: strictId,
   idempotencyKey: strictId,
   sequence: z.number().int().nonnegative().max(10_000),
@@ -2142,9 +2141,9 @@ const deliveryRecordSchema = z.object({
   sourceSectionIds: z.array(strictId).max(30).refine((values) => new Set(values).size === values.length),
   chartAttachmentIds: z.array(strictId).max(3).refine((values) => new Set(values).size === values.length),
   nonce: strictId,
-}).strict();
+}).strict());
 
-const piResultRecordSchema = z.object({
+const piResultRecordSchema = z.lazy(() => z.object({
   schemaVersion: z.literal(1),
   dispatchId: strictId,
   editionId: strictId,
@@ -2182,7 +2181,7 @@ const piResultRecordSchema = z.object({
     || new Set(value.deliveries.map((delivery) => delivery.sequence)).size !== value.deliveries.length
     || value.deliveries.filter((delivery) => delivery.kind === "starter" && delivery.sequence === 0).length !== 1
   ) context.addIssue({ code: "custom", path: ["deliveries"], message: "Delivery identities are invalid." });
-});
+}));
 
 export const marketResearchEvidencePacketRecordSchema = evidencePacketRecordSchema;
 export const marketResearchEditionRecordSchema = editionRecordSchema;
@@ -2528,6 +2527,7 @@ export const completeComposition = internalMutation({
       resultFingerprint,
       updatedAt: now,
     });
+    await ctx.scheduler.runAfter(0, internal.market_research_dispatch.wakePublisher, {});
     await recordEvent(ctx, edition, "composition_accepted", now, {
       stage: "ready_to_publish",
       details: [
@@ -2605,6 +2605,14 @@ export const failRun = internalMutation({
   },
 });
 
+function duePublications(ctx: DatabaseWriter, ownerId: string, now: number) {
+  return ctx.db.query("marketResearchDeliveries")
+    .withIndex("by_owner_status_nextAttemptAt", (index) => index
+      .eq("ownerId", ownerId)
+      .eq("status", "pending")
+      .lte("nextAttemptAt", now));
+}
+
 export const claimPublication = internalMutation({
   args: { ownerId: v.string(), workerId: v.string() },
   handler: async (ctx, args) => {
@@ -2612,13 +2620,7 @@ export const claimPublication = internalMutation({
     if (!isConfiguredMarketResearchOwner(ownerId)) return { claimed: false as const };
     const workerId = requireId(args.workerId, "workerId");
     const now = Date.now();
-    const candidates = await ctx.db
-      .query("marketResearchDeliveries")
-      .withIndex("by_owner_status_nextAttemptAt", (index) => index
-        .eq("ownerId", ownerId)
-        .eq("status", "pending")
-        .lte("nextAttemptAt", now))
-      .take(50);
+    const candidates = await duePublications(ctx, ownerId, now).take(50);
     for (const delivery of candidates) {
       const edition = await editionByStableId(ctx, delivery.editionId);
       if (!edition) {
@@ -2643,17 +2645,26 @@ export const claimPublication = internalMutation({
         );
         continue;
       }
-      const ordered = await boundedEditionDeliveries(ctx, edition.editionId);
+      // Only the first unsent sequence matters. Avoid copying every delivery
+      // body into the isolate again for each candidate in a multi-part paper.
+      const firstMissing = await ctx.db
+        .query("marketResearchDeliveries")
+        .withIndex("by_edition_sequence", (index) => index.eq("editionId", edition.editionId))
+        .filter((filter) => filter.neq(filter.field("status"), "sent"))
+        .first();
       const disposition = publicationCandidateDisposition({
         deliverySequence: delivery.sequence,
         deliveryKind: delivery.kind,
-        firstMissingSequence: firstMissingDeliverySequence(ordered),
+        firstMissingSequence: firstMissing?.sequence,
         threadId: edition.threadId,
         starterMessageId: edition.starterMessageId,
       });
       if (disposition === "defer_until_prior_delivery") {
         await ctx.db.patch(delivery._id, {
-          nextAttemptAt: now + MARKET_RESEARCH_PUBLICATION_QUEUE_DEFER_MS,
+          nextAttemptAt: Math.max(
+            now + MARKET_RESEARCH_PUBLICATION_QUEUE_DEFER_MS,
+            firstMissing?.nextAttemptAt ?? now,
+          ),
           updatedAt: now,
         });
         continue;
@@ -2701,10 +2712,11 @@ export const claimPublication = internalMutation({
         publicationLeaseExpiresAt: now + MARKET_RESEARCH_DELIVERY_LEASE_MS,
         updatedAt: now,
       });
-      const deliveryToken = stableMarketResearchToken([delivery.deliveryId, workerId, generation, delivery.attempts + 1, now]);
+      const attempts = delivery.attempts + 1;
+      const deliveryToken = stableMarketResearchToken([delivery.deliveryId, workerId, generation, attempts, now]);
       await ctx.db.patch(delivery._id, {
         status: "sending",
-        attempts: delivery.attempts + 1,
+        attempts,
         deliveryWorkerId: workerId,
         deliveryToken,
         deliveryLeaseExpiresAt: now + MARKET_RESEARCH_DELIVERY_LEASE_MS,
@@ -2741,7 +2753,7 @@ export const claimPublication = internalMutation({
           chartAttachmentIds: delivery.chartAttachmentIds,
           chartRequests,
           deliveryToken,
-          attempts: delivery.attempts + 1,
+          attempts,
         },
       };
     }
@@ -2840,6 +2852,8 @@ export const acknowledgePublication = internalMutation({
       });
       if (retryAt === undefined) {
         await terminalizeUnsentDeliveries(ctx, edition.editionId, code, now);
+      } else {
+        await ctx.scheduler.runAfter(retryAt - now, internal.market_research_dispatch.wakePublisher, {});
       }
       await recordEvent(
         ctx,
@@ -3176,6 +3190,12 @@ export const recoverBatch = internalMutation({
         updatedAt: now,
       });
       publicationRecovered += 1;
+    }
+    // Retry missed notifications in the existing recovery sweep, including
+    // leases just recovered above. Idle sweeps send no network request.
+    const ownerId = process.env.MARKET_RESEARCH_OWNER_ID?.trim();
+    if (ownerId && await duePublications(ctx, ownerId, now).first() !== null) {
+      await ctx.scheduler.runAfter(0, internal.market_research_dispatch.wakePublisher, {});
     }
     return {
       scanned: scanned + expiredDeliveries.length,

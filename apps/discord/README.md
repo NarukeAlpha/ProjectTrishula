@@ -24,7 +24,13 @@ This uses the existing bot token and permissions. It adds no gateway intents, se
 - `CONVEX_SITE_URL`: Private or public Convex HTTP action base ending in `/http`.
 - `PI_SERVICE_URL`: Private Pi service base, such as `http://pi.railway.internal:8080`.
 
-Optional timing controls are documented in `src/config.ts`.
+## Idle and active work
+
+The gateway checks channel loops and the outbox together. New human messages and queued replies wake that check. Direct mentions still trigger the orchestrator immediately. The shorter of `LOOP_POLL_INTERVAL_MS` and `OUTBOX_POLL_INTERVAL_MS` sets the active interval. An empty queue doubles the wait until the gateway can use the shared 15-minute maintenance check. Failed checks retry within 30 seconds. Reconnecting wakes both queues.
+
+The default channel sync runs every 15 minutes and updates gateway presence. A disconnect reports degraded status immediately. If the process stops without reporting a disconnect, Convex considers the gateway offline after 16 minutes. Active channel leases keep their separate 30-second heartbeat.
+
+Convex sends an authenticated POST to `/internal/market-research/wake` when an edition is ready. The gateway claims one delivery at a time and waits `MARKET_RESEARCH_POLL_INTERVAL_MS` between active checks. The notification cannot authorize a delivery. Convex retries missed notifications in its existing recovery job. Keep the gateway private.
 
 Enable the `MESSAGE CONTENT INTENT` on the Bot page in the Discord Developer Portal. Invite the bot with View Channels, Send Messages, and Read Message History permissions. The service also requests the Guilds and Guild Messages gateway intents.
 

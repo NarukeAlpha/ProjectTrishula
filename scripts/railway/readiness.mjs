@@ -129,6 +129,9 @@ function main() {
     configurationChecks.push(
       check("Pi market research is enabled", pi.MARKET_RESEARCH_ENABLED === "true"),
       check("Discord market publication is enabled", discord.MARKET_RESEARCH_ENABLED === "true"),
+      check("Convex can address the private Discord gateway", discord.RAILWAY_PRIVATE_DOMAIN
+        && deployer.DISCORD_GATEWAY_HOST === discord.RAILWAY_PRIVATE_DOMAIN
+        && discord.PORT && deployer.DISCORD_GATEWAY_PORT === discord.PORT),
       check("Exa credential is configured", Boolean(pi.EXA_API_KEY?.trim())),
     );
   }

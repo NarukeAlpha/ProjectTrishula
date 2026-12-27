@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ingestMessage } from "../convex/discord.js";
 import { checkDueEditions, manualTrigger, saveControlSettings, savePreferences, setEnabled } from "../convex/market_research.js";
 import { scheduledEditionKey } from "../convex/lib/market_research.js";
 import { convexMutationFixture, invokeMutation } from "./helpers/convex-fixture.js";
@@ -47,6 +48,23 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("fixed full-edition newspaper controls", () => {
+  it("excludes publication threads and unmonitored channels before writing conversation state", async () => {
+    const db = fixture();
+    await invokeMutation(saveControlSettings, db.ctx, settings);
+    const post = {
+      actorId: "owner_1", guildId: settings.guildId, channelId: "thread_1", messageId: "post_1",
+      authorId: "bot_1", authorName: "Publisher", isBot: true, mentionsBot: false,
+      content: "Morning Market Newspaper", createdAt: now, nonce: "publication_1",
+    };
+    expect(await invokeMutation(ingestMessage, db.ctx, { ...post, parentChannelId: settings.forumChannelId }))
+      .toEqual({ accepted: false, reason: "market_research_forum" });
+    expect(await invokeMutation(ingestMessage, db.ctx, post))
+      .toEqual({ accepted: false, reason: "not_monitored" });
+    expect(db.rows("discordMessages")).toHaveLength(0);
+    expect(db.rows("discordChannelStates")).toHaveLength(0);
+    expect(db.scheduled).toHaveLength(0);
+  });
+
   it("uses the existing watchlist, ten-setup cap, and built-in provider without approving external spending", async () => {
     const db = fixture();
     const saved = await invokeMutation(saveControlSettings, db.ctx, settings);

@@ -16,9 +16,9 @@ import { MarketResearchExaClient } from "../../pi/src/market-research/exa-client
 import { createMarketResearchRunner } from "../../pi/src/market-research/runner.js";
 import { sha256 } from "../../pi/src/market-research/source-normalizer.js";
 import {
-  appendEvidence, claimResearch, completeComposition, failRun, heartbeatResearch,
+  acknowledgePublication, appendEvidence, claimPublication, claimResearch, completeComposition, failRun, heartbeatResearch,
   loadEvidence, manualTrigger, marketResearchPiResultRecordSchema,
-  recordExaCostEvent, retryEdition, saveControlSettings,
+  recordExaCostEvent, recoverBatch, retryEdition, saveControlSettings,
 } from "../convex/market_research.js";
 import { marketResearchPi, marketResearchPiRequestSchema } from "../convex/market_research_http.js";
 import { convexMutationFixture, invokeMutation } from "./helpers/convex-fixture.js";
@@ -235,6 +235,41 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("Convex claim through real Pi runner and Convex persistence", () => {
+  it("wakes the publisher on commit, recovers a lost hint and honors delivery order and retry time", async () => {
+    const { db, runner, job } = await integrationFixture("OPEN");
+    const wakes = () => db.scheduled.filter((entry) => entry.name === "market_research_dispatch:wakePublisher");
+    const claim = () => invokeMutation(claimPublication, db.ctx, { ownerId: "owner_1", workerId: "worker" });
+    await invokeMutation(recoverBatch, db.ctx, {});
+    expect(wakes()).toHaveLength(0);
+    await runner.run(job);
+    await runner.dispose();
+    expect(wakes()).toMatchObject([{ delayMs: 0, args: {} }]);
+    await invokeMutation(recoverBatch, db.ctx, {});
+    expect(wakes()).toHaveLength(2);
+    const first = await claim();
+    expect(first).toMatchObject({ claimed: true, delivery: { sequence: 0 } });
+    expect(await claim()).toEqual({ claimed: false });
+    const starter = db.rows("marketResearchDeliveries")[0]!;
+    const receipt = () => ({
+      editionId: job.editionId, deliveryId: starter.deliveryId, deliveryToken: starter.deliveryToken,
+      publicationGeneration: db.rows("marketResearchEditions")[0]!.publicationGeneration,
+      publicationToken: db.rows("marketResearchEditions")[0]!.publicationToken,
+    });
+    const rejected = await invokeMutation(acknowledgePublication, db.ctx, {
+      ...receipt(), status: "failed", retryable: true, code: "discord_rate_limited", retryAfterMs: 90_000,
+    });
+    expect(rejected).toMatchObject({ accepted: true, status: "retry_wait" });
+    expect(wakes().at(-1)).toMatchObject({ delayMs: 90_000, args: {} });
+    vi.advanceTimersByTime(60_000);
+    expect(await claim()).toEqual({ claimed: false });
+    vi.advanceTimersByTime(30_000);
+    expect(await claim()).toMatchObject({ claimed: true, delivery: { sequence: 0, attempts: 2 } });
+    await invokeMutation(acknowledgePublication, db.ctx, {
+      ...receipt(), status: "sent", discordThreadId: "123", discordMessageId: "123",
+    });
+    expect(await claim()).toMatchObject({ claimed: true, delivery: { sequence: 1 } });
+  });
+
   it("carries a tool-written thesis through later reports without changing schedule settings", async () => {
     const test = await integrationFixture("OPEN");
     const originalSettings = structuredClone(test.db.rows("marketResearchPreferences"));

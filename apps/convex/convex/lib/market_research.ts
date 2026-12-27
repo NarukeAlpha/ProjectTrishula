@@ -3,6 +3,18 @@ import { z } from "zod";
 
 export const MARKET_RESEARCH_DEFAULT_DATA_PROVIDER = "exa_financial_datasets";
 
+// The HTTP router also needs this validator. Keep it independent of the mutation module.
+export const marketResearchIdPattern = /^[A-Za-z0-9:._-]{1,256}$/;
+export const marketResearchCostEventSchema = z.object({
+  eventId: z.string().regex(marketResearchIdPattern),
+  operation: z.enum(["search", "contents", "financial_datasets"]),
+  outcome: z.enum(["settled", "abandoned", "failed"]),
+  costUsd: z.number().finite().min(0).max(1_000).nullable(),
+  late: z.boolean(),
+  observedAt: z.iso.datetime({ offset: true }).max(64),
+  requestId: z.string().regex(marketResearchIdPattern).optional(),
+}).strict().refine((event) => event.outcome !== "abandoned" || event.costUsd === null);
+
 export const marketResearchControlOptionsSchema = z.object({
   marketDataProviderId: z.literal("exa_financial_datasets").nullable().optional(),
   includeCharts: z.boolean().optional(),

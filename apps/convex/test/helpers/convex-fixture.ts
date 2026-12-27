@@ -1,4 +1,5 @@
 /* oxlint-disable anti-slop/no-unsafe-dictionary-type, anti-slop/no-unknown-parameters -- This bounded in-memory database exercises registered Convex handlers without an external deployment. */
+import { getFunctionName, type FunctionReference } from "convex/server";
 import type { MutationCtx } from "../../convex/_generated/server.js";
 
 export type FixtureRow = Record<string, unknown> & { _id: string };
@@ -6,7 +7,7 @@ export type FixtureRow = Record<string, unknown> & { _id: string };
 export function convexMutationFixture(ownerId = "owner_1") {
   const tables = new Map<string, FixtureRow[]>();
   let nextId = 0;
-  const scheduled: Array<{ delayMs: number; args: Record<string, unknown> }> = [];
+  const scheduled: Array<{ name: string; delayMs: number; args: Record<string, unknown> }> = [];
   const rows = (table: string) => {
     const existing = tables.get(table);
     if (existing) return existing;
@@ -30,6 +31,13 @@ export function convexMutationFixture(ownerId = "owner_1") {
       };
       const query = {
         withIndex(_name: string, configure: (value: typeof index) => typeof index) { configure(index); return query; },
+        filter(predicate: (builder: {
+          field(key: string): string;
+          neq(key: string, value: unknown): (row: FixtureRow) => boolean;
+        }) => (row: FixtureRow) => boolean) {
+          filters.push(predicate({ field: (key) => key, neq: (key, value) => (row) => row[key] !== value }));
+          return query;
+        },
         order(value: string) { descending = value === "desc"; return query; },
         async collect() { return found(); },
         async take(count: number) { return found().slice(0, count); },
@@ -79,8 +87,8 @@ export function convexMutationFixture(ownerId = "owner_1") {
     },
   };
   const scheduler = {
-    async runAfter(delayMs: number, _function: unknown, args: Record<string, unknown>) {
-      scheduled.push({ delayMs, args });
+    async runAfter(delayMs: number, reference: FunctionReference<"action" | "mutation", "internal">, args: Record<string, unknown>) {
+      scheduled.push({ name: getFunctionName(reference), delayMs, args });
       return `scheduled:${scheduled.length}`;
     },
   };

@@ -94,6 +94,28 @@ async function sendJob(
   return false;
 }
 
+// The private notification carries no work. The gateway must still acquire
+// the publication and delivery leases through the normal claim transaction.
+export const wakePublisher = internalAction({
+  args: {},
+  handler: async () => {
+    const host = process.env.DISCORD_GATEWAY_HOST;
+    const port = process.env.DISCORD_GATEWAY_PORT;
+    const secret = process.env.DISCORD_GATEWAY_SHARED_SECRET;
+    if (!host || !/^[a-z0-9-]+\.railway\.internal$/.test(host)
+      || !port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65_535 || !secret) {
+      throw new Error("Private Discord gateway is not configured.");
+    }
+    const response = await fetch(`http://${host}:${port}/internal/market-research/wake`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${secret}` },
+      signal: AbortSignal.timeout(5_000),
+      redirect: "error",
+    });
+    if (response.status !== 202) throw new Error("Discord publication wake failed.");
+  },
+});
+
 export const dispatchEdition = internalAction({
   args: { editionId: v.string() },
   handler: async (ctx, args): Promise<{ dispatched: boolean }> => {

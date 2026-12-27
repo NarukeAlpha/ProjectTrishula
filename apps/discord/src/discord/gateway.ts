@@ -11,10 +11,11 @@ import {
   type Message,
 } from "discord.js";
 import type { DiscordGatewayConfig } from "../config.js";
-import type {
-  ConvexDiscordClient,
-  GatewayHeartbeat,
-  MonitoredChannelCursor,
+import {
+  ConvexDiscordOperationError,
+  type ConvexDiscordClient,
+  type GatewayHeartbeat,
+  type MonitoredChannelCursor,
 } from "../convex/client.js";
 import type {
   DiscoveredChannel,
@@ -287,17 +288,18 @@ export class DiscordGateway {
     if (payload === null) return;
     try {
       const result = await this.dependencies.convex.ingestMessage(payload);
-      if (result.shouldSchedule) {
+      if (result?.shouldSchedule) {
         this.dependencies.orchestrator.schedule({
           guildId: payload.guildId,
           channelId: payload.channelId,
         });
       }
-    } catch {
+    } catch (error) {
       logger.error("Discord message ingestion failed.", {
         channelId: payload.channelId,
         guildId: payload.guildId,
         code: "message_ingest_failed",
+        status: error instanceof ConvexDiscordOperationError ? error.status : undefined,
       });
     }
   }
@@ -350,7 +352,7 @@ export class DiscordGateway {
       const payload = storedMessage(message, this.client.user?.id);
       if (payload === null) continue;
       const result = await this.dependencies.convex.ingestMessage(payload);
-      if (result.shouldSchedule) {
+      if (result?.shouldSchedule) {
         this.dependencies.orchestrator.schedule({
           guildId: payload.guildId,
           channelId: payload.channelId,

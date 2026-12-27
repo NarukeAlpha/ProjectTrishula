@@ -29,7 +29,7 @@ const discordAttachmentUrl = z.url().max(2_000).refine((value) => {
     && (hostname === "cdn.discordapp.com" || hostname === "media.discordapp.net")
     && url.pathname.startsWith("/attachments/");
 }, "Discord attachment URL required.");
-const discordImageAttachment = z.object({
+const discordImageAttachment = z.lazy(() => z.object({
   attachmentId: z.string().regex(/^\d{1,32}$/),
   url: discordAttachmentUrl,
   filename: z.string().trim().min(1).max(200),
@@ -45,8 +45,8 @@ const discordImageAttachment = z.object({
   ) {
     context.addIssue({ code: "custom", message: "Discord image dimensions are too large." });
   }
-});
-const discordMarketChart = z.object({
+}));
+const discordMarketChart = z.lazy(() => z.object({
   symbol: z.string().trim().min(1).max(20).regex(/^[A-Z0-9.^=-]+$/i),
   title: z.string().trim().min(1).max(64).optional(),
   points: z.array(z.object({
@@ -100,7 +100,7 @@ const discordMarketChart = z.object({
       message: "Provider chart options require a TradingView symbol.",
     });
   }
-});
+}));
 const permissions = z.object({
   viewChannels: z.boolean(),
   sendMessages: z.boolean(),
@@ -162,7 +162,7 @@ const guild = z.object({
   channels: z.array(channel).max(500),
 }).strict();
 
-const conversationFence = z.object({
+const conversationFence = z.lazy(() => z.object({
   conversationId: id,
   epoch: conversationEpoch,
   generation: z.number().int().positive(),
@@ -170,9 +170,9 @@ const conversationFence = z.object({
   turnId: id,
   leaseToken: id,
   eligibleHumanRevision: z.number().int().nonnegative().optional(),
-}).strict();
+}).strict());
 
-const durableRunFence = z.object({
+const durableRunFence = z.lazy(() => z.object({
   runId: id,
   conversationId: id,
   epoch: conversationEpoch,
@@ -180,9 +180,9 @@ const durableRunFence = z.object({
   routingGeneration: z.number().int().positive(),
   turnId: id,
   conversationLeaseToken: id,
-}).strict();
+}).strict());
 
-const durableStageFence = z.object({
+const durableStageFence = z.lazy(() => z.object({
   sourceChannelId: id,
   runId: id,
   channelGeneration: z.number().int().positive(),
@@ -192,7 +192,7 @@ const durableStageFence = z.object({
   routingGeneration: z.number().int().positive(),
   turnId: id,
   conversationLeaseToken: id,
-}).strict();
+}).strict());
 
 const discordReplyContent = z.string().trim().min(1).refine(
   (value) => Array.from(value).length <= 2_000,
@@ -393,7 +393,16 @@ export function projectLegacyRunnableResponse<T extends LegacyRunnableResult>(re
   };
 }
 
-export const discordGatewayRequestSchema = z.discriminatedUnion("operation", [
+// Most workers only need the projection helpers. Validate a queue check without
+// constructing all the message, checkpoint and agent request validators.
+const listRunnableRequest = z.object({
+  operation: z.literal("listRunnable"),
+  actorId: id,
+  workerId: id,
+  limit: z.number().int().min(1).max(50).optional(),
+}).strict();
+
+const gatewayOperations = z.lazy(() => z.discriminatedUnion("operation", [
   z.object({
     operation: z.literal("syncGuilds"),
     actorId: id,
@@ -561,12 +570,6 @@ export const discordGatewayRequestSchema = z.discriminatedUnion("operation", [
     }).strict().optional(),
   }).strict(),
   z.object({
-    operation: z.literal("listRunnable"),
-    actorId: id,
-    workerId: id,
-    limit: z.number().int().min(1).max(50).optional(),
-  }).strict(),
-  z.object({
     operation: z.literal("nextPortableCheckpoint"),
     actorId: id,
   }).strict(),
@@ -650,7 +653,9 @@ export const discordGatewayRequestSchema = z.discriminatedUnion("operation", [
     error: z.string().trim().min(1).max(1_000).optional(),
     retryable: z.boolean().optional(),
   }).strict(),
-]);
+]));
+
+export const discordGatewayRequestSchema = z.union([listRunnableRequest, gatewayOperations]);
 
 export type DiscordGatewayRequest = z.infer<typeof discordGatewayRequestSchema>;
 export type DiscordGatewayOperation = DiscordGatewayRequest["operation"];
